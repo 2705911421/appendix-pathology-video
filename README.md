@@ -40,13 +40,30 @@ Linux 若缺 Chromium 系统库，可用 `npx playwright install --with-deps chr
 
 路线 B 先运行 `npm run export:tts`，生成 `s1.1/out/tts_cue_sheet.json` 和配音目录。用团队的 MiMo TTS 流程按清单生成 25 条配音，将音频保存到本机 `s1.1/external_tts/`，例如 `S01.wav`、`S02.mp3`。每个编号只保留一个文件，桥段及 `S26` 由时间线留空。构建会核查编号和完整性。MiMo 凭据由团队的配音环境管理，仓库构建只读取本机音频文件。走路线 A 时，可把已有配音移到团队约定的本地素材目录。
 
-正式构建会自动读取配音时长，生成 `s1.1/out/master_timeline.json` 和 `s1.1/audio/voice_master.wav`，按录音实长对齐字幕、画面和配乐。口播段自动压低配乐，两个版本的响度目标均为 −15 LUFS。
+路线 B 的正式构建会读取配音时长，生成 `s1.1/out/master_timeline.json` 和 `s1.1/audio/voice_master.wav`，按录音实长对齐字幕、画面和配乐。
 
-配乐采用 `tonal + @tonejs/midi + FluidSynth + 开源原声 SoundFont + pedalboard`。前两者编写六幕五轨 MIDI，FluidSynth 以原声采样渲染干声，Pedalboard 输出 44.1 kHz 立体声配乐和拟音母带。运行 `assemble_final.mjs`、`build_master_all.mjs` 或 `node s1.1/scripts/render_story_audio.mjs` 时，需要生成母带就会自动调用 `ensure_audio_assets.mjs` 下载及校验 SoundFont，并检查 FluidSynth 和母带环境。音色库缓存在 `s1.1/audio/.cache/`，无需手动寻找。
+## 3. 准备程序配乐与拟音
 
-已有 480P 审片时，从仓库根目录运行 `node s1.1/scripts/assemble_final.mjs --music-audit`。该命令选取最新审片并复制其视频流，生成音乐审片 MP4、试听 MP3 和声学报告，均位于 `s1.1/out/`。首次运行会下载原声音色库并准备本地母带环境。
+两条路线使用同一套六幕程序配乐。首次构建前先准备音频环境，避免画面渲染完成后才发现合成依赖缺失。
 
-## 3. 跑门禁并验证选定档位
+```sh
+node s1.1/scripts/ensure_audio_assets.mjs
+```
+
+- 脚本下载锁定版本的 GeneralUser GS SoundFont，校验 SF2 结构和 SHA-256，并将音色库与环境清单缓存在 `s1.1/audio/.cache/`。Windows 缺少 FluidSynth 时会尝试准备便携版，macOS 会尝试通过 Homebrew 安装。Linux 先通过系统包管理器安装可用的 `fluidsynth` 并加入 `PATH`。
+- 推荐使用 Python 3.12 和脚本准备的 Pedalboard 环境。Python 或 Pedalboard 环境不可用时，脚本会尝试 FFmpeg 母带后端。资源检查会打印实际后端。
+- `tonal` 与 `@tonejs/midi` 根据 cue 时间线生成钢琴、大提琴、弦乐、拨弦和脉冲五条 MIDI。FluidSynth 关闭内置混响和合唱后渲染 44.1 kHz 立体声干轨，母带后端生成混好的 `s1.1/audio/bgm_master.wav` 和独立的 `s1.1/audio/sfx_master.wav`。五条 MIDI、干轨及编曲报告在 `s1.1/audio/stems/`。
+
+正式构建会按选定路线自动编曲、渲染或复用音频母带。路线 A 使用默认 cue 时间线，路线 B 使用本次按 25 条配音生成的时间线。音频代码、时间线或缓存规格有变化时会重建，BGM 和 SFX 都须精确对齐同一份 44.1 kHz 样本时钟。若只想单独生成两条 WAV，可运行 `node s1.1/scripts/render_story_audio.mjs`。这个独立入口优先使用已有的配音时间线，首次纯配乐交付可直接走正式构建。
+
+| 合成模式 | 混音规则 |
+| --- | --- |
+| 纯配乐 | BGM 与独立 SFX 合并，SFX 在合混时再衰减 5.5 dB |
+| 带配音 | 人声经 80 Hz 高通后触发 BGM 侧链压缩，保留部分原配乐并行混入，最大压低约 6.4 dB。SFX 在合混时再衰减 12 dB |
+
+最终混音补齐或裁切到视频帧量化后的总时长。两条路线均以 −15 LUFS、真峰值目标 −1.5 dBTP 归一化，并编码成 44.1 kHz、双声道、192 kbps AAC。成片验收允许综合响度偏离目标 ±1 LU，真峰值须 ≤ −1 dBTP。
+
+## 4. 跑门禁并验证选定档位
 
 逐条执行，前一条退出码为 0 后再继续。科学门禁要求当前分支为 `main`。
 
@@ -55,14 +72,14 @@ npm test
 node s1.1/scripts/verify_science_invariants.mjs
 ```
 
-科学门禁应输出 `SCIENCE INVARIANTS · 100% PASS`。按路线选择下面一条冒烟命令，再运行第 4 步的同档位命令。
+科学门禁应输出 `SCIENCE INVARIANTS · 100% PASS`。按路线选择下面一条冒烟命令，再运行第 5 步的同档位命令。
 
 | 路线 | 冒烟命令 |
 | --- | --- |
 | A · 4K、60 fps | `npm run smoke -- --profile=master` |
 | B · 1080p、36 fps | `npm run smoke -- --profile=teammate_1080p36` |
 
-## 4. 正式构建并跟踪到结束
+## 5. 正式构建并跟踪到结束
 
 | 路线 | 正式构建命令 |
 | --- | --- |
@@ -78,11 +95,12 @@ harness 须保留并跟踪同一个构建进程，直到退出并输出最终文
 | 报错 | 处理 |
 | --- | --- |
 | 找不到 FFmpeg、ffprobe 或 Chromium | 回到第 1 步检查当前终端环境，校验和冒烟通过后再构建 |
+| FluidSynth、SoundFont 或母带环境检查失败 | 在同一终端重跑第 3 步资源检查，按具体报错处理后从原构建命令继续。已通过的画面分段可复用 |
 | 配音缺条或编号重复 | 按日志列出的编号补齐或移出重复文件，然后用同一个构建命令重试 |
 | 同一目录已有构建或配音回填任务 | 查看原任务的日志，等它退出后再重试 |
 | 成片校验失败 | 记录第一条失败和对应的时间点，保留分段缓存。修复后重跑，并根据新日志确认成片路径 |
 
-## 5. 核对成片并交付
+## 6. 核对成片并交付
 
 用 `ffprobe` 检查构建日志给出的 `s1.1/out/` 文件。下面以路线 B 为例，走路线 A 时将文件名换成日志给出的 4K 纯配乐 MP4。
 
@@ -96,9 +114,21 @@ ffprobe -v error -show_entries stream=codec_name,profile,level,width,height,pix_
 - 播放抽查 `S01` 的片头标题、`S17` 的引线、`S21` 的三型字幕和 CT 换型、`S25` 到 `S26` 的留白和片尾。带配音版同时听查口播是否贴合画面。
 - 交付时回报提交号、文件路径、是否有配音、实际分辨率、帧率、帧数、精确时长和检测结果。成片和配音通过团队文件渠道交付，`.env*` 留在本地忽略路径。
 
+### 可选 · 用现有 480p 审片验收配乐
+
+已有同一时间线的 480p H.264 审片时，可保留其画面、单独更新并审核混音。以下以 12 fps 审片为例。省略 `--review-source` 时会选取输出目录下最新的合规审片。试听 MP3 需要 FFmpeg 提供 `libmp3lame`。
+
+```sh
+node s1.1/scripts/assemble_final.mjs --music-audit --review-source s1.1/out/review_s1.1_480p_12fps.mp4
+```
+
+音乐审片检查源片时长与当前母带时间线的差值，允许不超过 0.10 秒。它会读取现有的 `s1.1/audio/voice_master.wav`。审核带配音时，先备齐 25 条外部音频并运行 `npm run sync:tts`，再使用由这份配音时间线制作的审片。纯配乐审片则使用默认时间线，并把已有的配音母带 WAV 与配音时间线 JSON 移至素材目录留存。需要强制重做音乐和拟音双母带时，在审片命令末尾附加 `--force-audio`。
+
+通过音画门禁和科学门禁后，`s1.1/out/` 会输出 `review_s1.1_480p_music_audit.mp4`、`story_music_preview.mp3` 与 `audio_audit_report.md`。报告记录源片与输出的视频流哈希、BGM/SFX 电平、响度、拟音触发和尾部静音指标。生成的 SF2、MIDI、WAV、MP3、MP4 和音频缓存都留在本地忽略路径。
+
 ## 档位对照
 
-切换档位时，在第 3、4 步同时替换 `--profile` 的值。第 5 步使用实际打印的文件路径，并按下表的尺寸、帧率和构建日志的帧数验收。
+切换档位时，在第 4、5 步同时替换 `--profile` 的值。第 6 步使用实际打印的文件路径，并按下表的尺寸、帧率和构建日志的帧数验收。
 
 | 档位 | 用途 | 成片尺寸与帧率 | 构建最低可用磁盘 |
 | --- | --- | --- | --- |
