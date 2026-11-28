@@ -32,3 +32,14 @@ node_modules/
 *.[kK][eE][yY]
 **/out/frames*/
 **/out/*audit*.png
+s1.1/audio/.cache/
+s1.1/audio/stems/
+s1.1/external_tts/
+s1.1/out/*audit*
+**/*.sf2
+**/*.mid
+**/*.wav
+**/*.mp3
+**/*.mp4
+*.[sS][fF]2
+*.[mM][iI][dD]
