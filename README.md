@@ -1,138 +1,205 @@
-# 一根“香肠”的变质日记
+# 一根“香肠”的变质日记 — 纯代码医学动画与电影级配乐合成指南
 
-`s1.1` 是六段水彩阑尾病理科普动画，画面使用 1920×1080 逻辑坐标。路线 A 导出 **4K、60 fps 纯配乐母带**，路线 B 导出 **1080p、36 fps 的 MiMo TTS 配音版**。Chromium 负责绘制，FFmpeg 负责编码和合片。
+本项目是一套 **100% 纯代码驱动、零外部静态图片素材** 的急性阑尾炎病理科普动画生产管线（暖宣纸钢笔淡彩速写风，支持 2024–2026 权威医学教材与指南核验）。项目集成了**流式多档位视频渲染**、**真实原声采样五轨纪录片配乐与水彩拟音合成**，以及**AI 统一音色旁白精准对齐混音**，可直接产出 **4K @ 60FPS 参赛母带**、**1080P @ 36FPS 有声成片** 与 **480P 快速审片版**。
 
-## 1. 确认仓库与运行环境
+> **给 AI 编程助手（Codex / Claude Code）的执行准则**
+> 1. 执行前必须先完成 **【第二章：分支校准与环境初始化】**，核实处于 `origin/main` 最新提交且通过科学门禁；
+> 2. 严格按用户指定的 **【路线 B（配音 + 1080P@36FPS）】** 或 **【路线 A（4K@60FPS 母带）】** 顺序推进；
+> 3. **硬性红线**：严禁修改已终审的医学台词、病理图谱引擎与默认 `master` 档位；严禁跳过 `verify_science_invariants.mjs`；严禁使用裸正弦/方波降级替代 FluidSynth 采样配乐；严禁单独只跑 `assemble_final.mjs` 绕过分段重渲；严禁将 API Key 写入 Git 追踪文件或擅自 `git push`。
 
-在 harness 中打开仓库根目录。这个目录同时有 `package.json`、`package-lock.json` 和 `s1.1/`。在 `main` 分支使用已同步的发布版本。开始前记录当前提交，便于交付时追溯。
+---
 
-```sh
-git rev-parse --show-toplevel
-git branch --show-current
-git rev-parse --short=7 HEAD
-git status --short
-node --version
-npm --version
-ffmpeg -hide_banner -h encoder=libx264
-ffprobe -version
+## 一、 核心技术栈与所需工具清单
+
+整套产线分为**视频渲染**、**代码配乐与拟音**、**旁白与终混封装**三大子系统，全部依赖均可通过脚本自动部署或标准包管理器安装：
+
+| 子系统 | 所需工具 / 依赖库 | 核心作用 | 安装与管理方式 |
+|---|---|---|---|
+| **基础运行时** | **Node.js (`>= 18`)**、**Git** | 脚本编排、时间轴计算、构建管线 | 手动安装系统环境 |
+| **视频渲染引擎** | **Playwright + Chromium** | 无头浏览器高精度逐帧渲染（支持 `DPR=2` 原生 4K） | `npm ci` + `npx playwright install chromium` |
+| **手绘与医学视觉** | **`p5.brush`**、**`perfect-freehand`**、**`flubber`** | 宣纸水彩解剖、方案 D 钢笔淡彩人物、H&E 病理切片、增强 CT 与平滑形变转场 | 已锁入根目录 `package.json` |
+| **乐理与五轨编曲** | **`tonal`**、**`@tonejs/midi`** | 六幕 F 大调 / D 小调和声编排、钢琴延音踏板 (`CC64`)、弦乐呼吸 (`CC11`) 与人性化触键 | 已锁入根目录 `package.json` |
+| **真实原声采样** | **FluidSynth** + **开源 SoundFont (`.sf2`)** | 将五轨 MIDI 无损渲染为真实木质钢琴、大提琴、暖弦乐、马林巴与拨弦干声（`MuseScore_General.sf2` / `GeneralUser_GS.sf2`） | 运行 `ensure_audio_assets.mjs` 自动拉取并校验至 `.cache/`（不入库） |
+| **录音室母带与拟音** | **Python 3** + **`pedalboard`** + **`numpy`** + **`scipy`** + **`soundfile`** | 分轨 EQ / 弱音钢琴 (Felt Piano) 塑形 / 统一室内混响 / 宣纸水彩拟音合成（无 Python 时自动降级至等效 FFmpeg 滤镜链） | `ensure_audio_assets.mjs` 自动检测或本地 `.venv` 安装 |
+| **流式编码与混音** | **FFmpeg (`libx264`)** | `image2pipe` 零散帧视频直出、人声侧链闪避 (`sidechaincompress`)、广播响度 (`loudnorm` / `ebur128`)、盲审元数据清零 | 手动安装并加入系统 `PATH` |
+| **AI 旁白（路线 B）** | **MiMo-V2.5-TTS-VoiceDesign API** | 统一音色短句切分配音 + 真实语音时长回填时间轴 | API Key 仅存本机 `.env.local` |
+
+---
+
+## 二、 仓库拉取、分支校准与环境初始化（必做）
+
+### 1. 磁盘与硬件建议
+- **磁盘空间**：4K 渲染建议预留 `>= 6 GB`，1080P 渲染建议预留 `>= 4 GB`（含 SoundFont 与音频缓存，视频全程管道流式编码，**不会生成散帧 PNG 爆盘**）。
+- **内存并发**：渲染脚本会自动检测系统内存（`<= 20 GB` 自动单进程安全渲染，大内存可安全并发），并按固定帧间隔自动重启 Chromium 释放内存。
+
+### 2. 强制拉取最新 `main` 分支（防误拉历史分支）
+```bash
+# 首次克隆（务必指定 -b main）
+git clone -b main https://github.com/2705911421/appendix-pathology-video.git
+cd appendix-pathology-video
+
+# 若本地已有仓库，强制同步至最新 origin/main
+git fetch origin
+git checkout -B main origin/main
+git rev-parse --short HEAD
 ```
 
-- Node.js 至少为 22.12，`ffmpeg` 和 `ffprobe` 都能从当前终端的 `PATH` 找到。编码器检查应显示 `Encoder libx264`。
-- 路线 A 的输出盘至少留出 10 GiB，路线 B 至少 3 GiB。构建期间终端需允许启动本地 Chromium、FFmpeg 和用于渲染的环回地址服务。首次准备音频资源需要联网。
-- 以下命令均从仓库根目录执行。一次只在同一工作目录运行一个全片构建或配音回填任务。
-- Windows PowerShell 若拦截 npm 的脚本入口，把下文的 `npm` 和 `npx` 分别写成 `npm.cmd` 和 `npx.cmd`，参数照旧。
+### 3. 安装基础依赖与运行科学门禁
+```bash
+# 检查基础工具
+node -v
+ffmpeg -version
 
-按锁文件安装依赖和渲染用 Chromium。
-
-```sh
+# 安装 Node 依赖与无头浏览器
 npm ci
 npx playwright install chromium
-```
 
-Linux 若缺 Chromium 系统库，可用 `npx playwright install --with-deps chromium` 替代第二条。如果机器已有可用的系统 Chrome，也可以跳过 Chromium 下载。渲染脚本在 Playwright Chromium 缺失时会回退到系统 Chrome。需要指定浏览器时，在当前终端设置 `CHROME_PATH` 为其可执行文件的绝对路径。PowerShell 使用 `$env:CHROME_PATH = '实际的 chrome.exe 路径'`，Bash 使用 `export CHROME_PATH='/实际的 Chrome 可执行文件路径'`。字体随 npm 锁定依赖安装，使用 Noto Sans SC、Noto Serif SC 和 LXGW WenKai（SIL Open Font License 1.1）。
-
-## 2. 选定这次交付的音轨
-
-| 交付版本 | 构建前的输入 | 成片文件名 |
-| --- | --- | --- |
-| 路线 A · 4K 纯配乐 | `s1.1/external_tts/` 中没有匹配 `S01`–`S25` 的 WAV 或 MP3，目录不存在也可以 | 构建日志打印的 4K 纯配乐 MP4 |
-| 路线 B · 1080p MiMo TTS | `s1.1/external_tts/` 中有 `S01`–`S25` 各一份 WAV 或 MP3 | `teammate_s1.1_1080p_36fps_voice.mp4` |
-
-路线 B 先运行 `npm run export:tts`，生成 `s1.1/out/tts_cue_sheet.json` 和配音目录。用团队的 MiMo TTS 流程按清单生成 25 条配音，将音频保存到本机 `s1.1/external_tts/`，例如 `S01.wav`、`S02.mp3`。每个编号只保留一个文件，桥段及 `S26` 由时间线留空。构建会核查编号和完整性。MiMo 凭据由团队的配音环境管理，仓库构建只读取本机音频文件。走路线 A 时，可把已有配音移到团队约定的本地素材目录。
-
-路线 B 的正式构建会读取配音时长，生成 `s1.1/out/master_timeline.json` 和 `s1.1/audio/voice_master.wav`，按录音实长对齐字幕、画面和配乐。
-
-## 3. 准备程序配乐与拟音
-
-两条路线使用同一套六幕程序配乐。首次构建前先准备音频环境，避免画面渲染完成后才发现合成依赖缺失。
-
-```sh
-node s1.1/scripts/ensure_audio_assets.mjs
-```
-
-- 脚本下载锁定版本的 GeneralUser GS SoundFont，校验 SF2 结构和 SHA-256，并将音色库与环境清单缓存在 `s1.1/audio/.cache/`。Windows 缺少 FluidSynth 时会尝试准备便携版，macOS 会尝试通过 Homebrew 安装。Linux 先通过系统包管理器安装可用的 `fluidsynth` 并加入 `PATH`。
-- 推荐使用 Python 3.12 和脚本准备的 Pedalboard 环境。Python 或 Pedalboard 环境不可用时，脚本会尝试 FFmpeg 母带后端。资源检查会打印实际后端。
-- `tonal` 与 `@tonejs/midi` 根据 cue 时间线生成钢琴、大提琴、弦乐、拨弦和脉冲五条 MIDI。FluidSynth 关闭内置混响和合唱后渲染 44.1 kHz 立体声干轨，母带后端生成混好的 `s1.1/audio/bgm_master.wav` 和独立的 `s1.1/audio/sfx_master.wav`。五条 MIDI、干轨及编曲报告在 `s1.1/audio/stems/`。
-
-正式构建会按选定路线自动编曲、渲染或复用音频母带。路线 A 使用默认 cue 时间线，路线 B 使用本次按 25 条配音生成的时间线。音频代码、时间线或缓存规格有变化时会重建，BGM 和 SFX 都须精确对齐同一份 44.1 kHz 样本时钟。若只想单独生成两条 WAV，可运行 `node s1.1/scripts/render_story_audio.mjs`。这个独立入口优先使用已有的配音时间线，首次纯配乐交付可直接走正式构建。
-
-| 合成模式 | 混音规则 |
-| --- | --- |
-| 纯配乐 | BGM 与独立 SFX 合并，SFX 在合混时再衰减 5.5 dB |
-| 带配音 | 人声经 80 Hz 高通后触发 BGM 侧链压缩，保留部分原配乐并行混入，最大压低约 6.4 dB。SFX 在合混时再衰减 12 dB |
-
-最终混音补齐或裁切到视频帧量化后的总时长。两条路线均以 −15 LUFS、真峰值目标 −1.5 dBTP 归一化，并编码成 44.1 kHz、双声道、192 kbps AAC。成片验收允许综合响度偏离目标 ±1 LU，真峰值须 ≤ −1 dBTP。
-
-## 4. 跑门禁并验证选定档位
-
-逐条执行，前一条退出码为 0 后再继续。科学门禁要求当前分支为 `main`。
-
-```sh
-npm test
+# 运行医学学术、盲审合规与文献硬门禁（必须 100% PASS）
 node s1.1/scripts/verify_science_invariants.mjs
 ```
 
-科学门禁应输出 `SCIENCE INVARIANTS · 100% PASS`。按路线选择下面一条冒烟命令，再运行第 5 步的同档位命令。
+### 4. 初始化专业音频工具链（自动下载校验 SoundFont）
+```bash
+node s1.1/scripts/ensure_audio_assets.mjs
+```
+该脚本会自动完成：
+1. 检查或安装 `FluidSynth`（Windows 优先 `winget` 或拉取便携版至 `s1.1/audio/.cache/bin/`，macOS 走 `brew`）；
+2. 自动下载开源原声 SoundFont（`.sf2`）至 `s1.1/audio/.cache/soundfonts/`，并校验文件体积与 `RIFF....sfbk` 文件头完整性；
+3. 检查并准备 Python `pedalboard / numpy / scipy / soundfile` 录音室母带环境。
 
-| 路线 | 冒烟命令 |
-| --- | --- |
-| A · 4K、60 fps | `npm run smoke -- --profile=master` |
-| B · 1080p、36 fps | `npm run smoke -- --profile=teammate_1080p36` |
+---
 
-## 5. 正式构建并跟踪到结束
+## 三、 渲染档位与时间轴机制说明
 
-| 路线 | 正式构建命令 |
-| --- | --- |
-| A · 4K、60 fps | `npm run build:master -- --profile=master --workers=1` |
-| B · 1080p、36 fps + MiMo TTS | `npm run build:master -- --profile=teammate_1080p36 --workers=1` |
+本项目在 `s1.1/shared/renderProfile.js` 中采用**原生时间轴节拍缩放**（`tempoScale: 1.15`、`bridgeScale: 0.80`，严禁后期 FFmpeg 抽帧倍速），无旁白版原生总时长约 **05:25 – 05:30**；接入外部配音后自动按真实 `.wav` 时长 1:1 锁定时间轴。
 
-保留命令里的 npm 参数分隔符 `--` 和完整的 `--profile`。路线 A 使用 3840×2160、60 fps 和 H.264 High@5.2，路线 B 使用原生 1920×1080、36 fps 和 H.264 High@4.2。两个档位均使用 `yuv420p` 并按时间线逐帧采样。`--workers=1` 使用一路渲染，浏览器每 360 帧重启一次以控制内存。
+| 档位 (`--profile`) | 输出分辨率 | DPR | 帧率 | 视频编码规范 | 用途 |
+|---|---|---|---|---|---|
+| **`master`**（默认） | `3840 × 2160` (4K) | `2` | `60 fps` | H.264 High@**L5.2**, `yuv420p` | 路线 A：最终参赛母带 |
+| **`teammate_1080p36`** | `1920 × 1080` (1080P) | `1` | `36 fps` | H.264 High@**L4.2**, `yuv420p` | 路线 B：快速有声交付 / 配音审核 |
+| **`review`** | `854 × 480` (480P) | `1` | `12 / 15 fps` | H.264 High, `yuv420p` | 快速拉片审稿与音乐听审 |
 
-harness 须保留并跟踪同一个构建进程，直到退出并输出最终文件路径。日志中的「开始 s1.1-n」「已校验并保存」「续渲命中」是分段进度。合并后还会检查视频规格、黑场、连续同帧、响度及元数据。**只有命令退出码为 0 且日志打印了最终路径，才将该文件作为本次交付**，因为输出目录可能留有上次成片。
+---
 
-分段缓存在 `s1.1/out/.render-cache/<profile>/`。中断并确认原进程结束后，直接重跑同一路线的构建命令。脚本会按源码、时间线、渲染环境、帧数和校验和验证缓存，复用已完成的分段。只有明确需要重做该档位全部分段时，才在命令末尾附加 `--force`。
+## 四、 代码音乐与宣纸拟音合成原理（动态对齐时间轴）
 
-| 报错 | 处理 |
-| --- | --- |
-| 找不到 FFmpeg、ffprobe 或 Chromium | 回到第 1 步检查当前终端环境，校验和冒烟通过后再构建 |
-| FluidSynth、SoundFont 或母带环境检查失败 | 在同一终端重跑第 3 步资源检查，按具体报错处理后从原构建命令继续。已通过的画面分段可复用 |
-| 配音缺条或编号重复 | 按日志列出的编号补齐或移出重复文件，然后用同一个构建命令重试 |
-| 同一目录已有构建或配音回填任务 | 查看原任务的日志，等它退出后再重试 |
-| 成片校验失败 | 记录第一条失败和对应的时间点，保留分段缓存。修复后重跑，并根据新日志确认成片路径 |
+本片的配乐与音效**全部由代码根据 `s1.1/out/master_timeline.json` 动态生成**，无论无旁白版还是挂入新配音改变了每句时长，6 幕情绪转折与拟音触发点都会自动对齐到 `0.01s`。
 
-## 6. 核对成片并交付
+### 1. 一键合成或刷新原声双轨（BGM + SFX）
+```bash
+# 第 1 步：读取 master_timeline.json，用 tonal + @tonejs/midi 生成 5 轨表情化 MIDI
+node s1.1/scripts/compose_story_midi.mjs
 
-用 `ffprobe` 检查构建日志给出的 `s1.1/out/` 文件。下面以路线 B 为例，走路线 A 时将文件名换成日志给出的 4K 纯配乐 MP4。
+# 第 2 步：FluidSynth 无损干声渲染 (-R 0 -C 0) → master_audio.py 分轨母带塑形与拟音合成
+node s1.1/scripts/render_story_audio.mjs
+```
+> 正常执行 `build_master_all.mjs` 或 `assemble_final.mjs` 时，若检测到缺失或时间轴更新，会自动按序调用上述音频脚本。
 
-```sh
-ffprobe -v error -show_entries stream=codec_name,profile,level,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_frames,duration,sample_rate,channels:format=duration -of json s1.1/out/teammate_s1.1_1080p_36fps_voice.mp4
+### 2. 五轨分轨结构与录音室母带处理
+- **`stem_piano`（Felt Piano 主脊柱）**：贯穿全片不断线，通过精确 `CC64` 踩踏、高切柔化与暖木混响呈现清爽木质触感；开篇 `S01` 亮相 F 大调主题，片尾 `S25` 完整回归首尾呼应；
+- **`stem_cello` + `stem_strings`（室内乐大提琴与暖弦乐）**：带 `CC11` 真实弓法呼吸曲线，在第四幕（`S15–S18` 坏疽穿孔危机）由浅入深推高肃穆张力，并于 `2.2–3.6 kHz` 预留人声避让槽；
+- **`stem_plucks`（马林巴 / 拨弦 / 竖琴）**：为微观炎症与临床诊断注入清雅克制的秩序感；
+- **`stem_pulse`（低频生理脉动）**：严格低通于 `115 Hz` 以下，克制烘托疼痛迁移、急诊高热与动静脉受阻；
+- **`sfx_master.wav`（宣纸水彩拟音）**：极轻柔的刷纸轻拂、木质钟摆轻嗒、微距潜入泛音与临床木琴提示音，与 BGM 共用同一室内混响空间，绝不喧宾夺主。
+
+---
+
+## 五、 路线 B：配音合成 + 动态配乐 + 1080P @ 36FPS 完整有声流程
+
+> **执行顺序铁律**：必须严格按 **生成旁白 → 回填真实时长 → 按新时间轴重算配乐音效 → 全量渲染 1080P@36FPS → 三轨闪避混音封装** 依次执行，确保音画 0.00 秒精准同步。
+
+### 1. 配置本机 `.env.local`（严禁提交至 Git）
+在仓库根目录新建 `.env.local`（已被 `.gitignore` 忽略），填入负责人提供的 API Key：
+```env
+MIMO_BASE_URL=https://api.xiaomimimo.com/v1
+MIMO_API_KEY=<在此填入你的_MIMO_API_KEY>
+MIMO_MODEL=MiMo-V2.5-TTS-VoiceDesign
 ```
 
-- 两条路线均应为 H.264 High、`yuv420p` 和 44.1 kHz 立体声 AAC。路线 A 核对 3840×2160、`60/1`、`level=52`，路线 B 核对 1920×1080、`36/1`、`level=42`。
-- 路线 A 使用 329.980 秒的默认时间线，输出按 60 fps 帧网格取整。路线 B 以本次构建打印的帧数和时长为准。两条路线的片尾 `S26` 时间线均保留 6.5 秒。
-- 构建日志应有 `ffprobe PASS`、`blackdetect PASS`、`逐帧哈希 PASS`、`ebur128 PASS`。`freezedetect` 的低动量标记用逐帧哈希进一步复核。正片超过 3 秒的完全连续同帧会使构建失败。
-- 播放抽查 `S01` 的片头标题、`S17` 的引线、`S21` 的三型字幕和 CT 换型、`S25` 到 `S26` 的留白和片尾。带配音版同时听查口播是否贴合画面。
-- 交付时回报提交号、文件路径、是否有配音、实际分辨率、帧率、帧数、精确时长和检测结果。成片和配音通过团队文件渠道交付，`.env*` 留在本地忽略路径。
+### 2. 导出最新口播表并合成统一音色旁白
+```bash
+node s1.1/scripts/export_tts_sheet.mjs
+```
+运行 `s1.1/scripts/generate_mimo_tts.mjs` 生成 `s1.1/external_tts/S01.wav` ~ `S25.wav`，严格遵循以下声学规则：
+1. **全局锁死单一音色**：全片 25 条一字不改复用同一 `VOICE_DESIGN_PROMPT`（自然温暖清澈的科普讲述者、带轻微呼吸感、无播音腔无混响）、固定 `speed: 1.08` 与固定 `voice_id`/`seed`（若接口支持）；
+2. **短句切分防人机感**：按 `。！？；——：` 拆句，超过 `26` 汉字则在最接近中点的逗号 `，` 处拆成 `8 ~ 26` 字短语，请求间隔 `350ms`，遇 429/5xx 指数退避重试 3 次，片段缓存至 `s1.1/external_tts/_chunks/`；
+3. **自然气口拼接与一致化**：短语统一转 `44100Hz` WAV，`silenceremove` 裁去首尾多余死静音（留 `30ms` 起止 + `12ms` 淡入淡出），句内插入自然停顿（逗号 `0.11s`、破折号/分号 `0.18s`、句号 `0.22s`），统一 `highpass=f=80` 并单条归一化至 `-16 LUFS`。
 
-### 可选 · 用现有 480p 审片验收配乐
+### 3. 回填语音时长并重算同步配乐与音效
+```bash
+# 回填 S01~S25 真实时长，生成 voice_master.wav 与最新 master_timeline.json
+node s1.1/scripts/sync_tts_durations.mjs
 
-已有同一时间线的 480p H.264 审片时，可保留其画面、单独更新并审核混音。以下以 12 fps 审片为例。省略 `--review-source` 时会选取输出目录下最新的合规审片。试听 MP3 需要 FFmpeg 提供 `libmp3lame`。
-
-```sh
-node s1.1/scripts/assemble_final.mjs --music-audit --review-source s1.1/out/review_s1.1_480p_12fps.mp4
+# 严格按真实配音时间轴重新编曲并渲染 bgm_master.wav 与 sfx_master.wav
+node s1.1/scripts/compose_story_midi.mjs
+node s1.1/scripts/render_story_audio.mjs
 ```
 
-音乐审片检查源片时长与当前母带时间线的差值，允许不超过 0.10 秒。它会读取现有的 `s1.1/audio/voice_master.wav`。审核带配音时，先备齐 25 条外部音频并运行 `npm run sync:tts`，再使用由这份配音时间线制作的审片。纯配乐审片则使用默认时间线，并把已有的配音母带 WAV 与配音时间线 JSON 移至素材目录留存。需要强制重做音乐和拟音双母带时，在审片命令末尾附加 `--force-audio`。
+### 4. 全量流式渲染 1080P @ 36FPS 并三轨混音封装
+```bash
+node s1.1/scripts/build_master_all.mjs --profile=teammate_1080p36 --force
+```
+- **三轨闪避混音规范**：人声（`0 dB`）通过 `sidechaincompress=threshold=0.035:ratio=6:attack=15:release=340` 自动柔和闪避 BGM，无旁白呼吸桥段（`B01~B08`）BGM 自动温柔回升，SFX 压低至 `-12 ~ -14 dB`；总线响度归一化 `loudnorm=I=-15:TP=-1.5:LRA=11`（`44100Hz` 立体声，`AAC 192kbps`）；
+- **盲审清零封装**：强制携带 `-movflags +faststart -map_metadata -1 -fflags +bitexact -shortest`，并自动在片尾 `S26` 第 3 条音频说明中标明含语音合成与程序化配乐；
+- **交付给路线 A 队友**：审听通过后，将本机生成的 `s1.1/external_tts/` 与 `s1.1/audio/bgm_master.wav`、`sfx_master.wav` 打包共享给 4K 渲染队友，即可保证两版音画 100% 统一。
 
-通过音画门禁和科学门禁后，`s1.1/out/` 会输出 `review_s1.1_480p_music_audit.mp4`、`story_music_preview.mp3` 与 `audio_audit_report.md`。报告记录源片与输出的视频流哈希、BGM/SFX 电平、响度、拟音触发和尾部静音指标。生成的 SF2、MIDI、WAV、MP3、MP4 和音频缓存都留在本地忽略路径。
+---
 
-## 档位对照
+## 六、 路线 A：4K @ 60FPS 终极参赛母带合成
 
-切换档位时，在第 4、5 步同时替换 `--profile` 的值。第 6 步使用实际打印的文件路径，并按下表的尺寸、帧率和构建日志的帧数验收。
+### 方式 1：挂载路线 B 终审通过的配音与音轨（推荐，最终参赛版）
+1. 将路线 B 共享的 `s1.1/external_tts/`（`S01.wav ~ S25.wav`）与 `s1.1/audio/`（`bgm_master.wav`、`sfx_master.wav`）放入对应目录；
+2. 同步时间轴并启动 4K @ 60FPS 流式渲染：
+```bash
+node s1.1/scripts/sync_tts_durations.mjs
+npm run build:master
+```
 
-| 档位 | 用途 | 成片尺寸与帧率 | 构建最低可用磁盘 |
-| --- | --- | --- | --- |
-| `teammate_1080p36` | 本页的队友交付档 | 1920×1080，36 fps | 3 GiB |
-| `master` | 4K 母带，命令省略档位时使用 | 3840×2160，60 fps | 10 GiB |
-| `review` | 480p 审片 | 854×480，12 fps | 1 GiB |
-| `review15` | 480p 审片 | 854×480，15 fps | 1 GiB |
+### 方式 2：导出纯纪录片配乐版 4K @ 60FPS 母带（无旁白）
+```bash
+# 确保已执行 node s1.1/scripts/ensure_audio_assets.mjs
+npm run build:master
+```
+> - **断点续渲**：中途意外中断后，直接重跑 `npm run build:master` 会自动跳过已通过校验的分段。
+> - **强制全量重渲**：如需忽略所有旧分段从头干净重渲，执行 `node s1.1/scripts/build_master_all.mjs --force`。
+> - **快速 480P 审片版**：`node s1.1/scripts/build_master_all.mjs --profile=review --workers=2 --force`。
+
+---
+
+## 七、 交付前终检门禁（FFmpeg / FFprobe 必检项）
+
+每次导出最终成片后，必须核验全部 5 项硬指标：
+1. **规格精准**：
+   - 4K 版严格 `3840×2160`、`60 fps`、H.264 High@**L5.2**、`yuv420p`；
+   - 1080P 版严格 `1920×1080`、`36 fps`、H.264 High@**L4.2**、`yuv420p`；
+2. **盲审清零**：`ffprobe` 检查 `format.tags` 与 `stream.tags` 中 **0 敏感元数据**（无用户名、无本机路径、无编辑软件泄露）；
+3. **无黑帧与卡死**：`blackdetect` 确认 **0 黑帧**；`freezedetect`（`d=3.5`）确认除片尾 `S26` 静态说明外 **0 卡死**；
+4. **声学广播级达标**：`ebur128` 综合响度约 **`-15 LUFS`**（`-16 ~ -14 LUFS`）、True Peak **`<= -1.0 dBTP`**（0 削波）、音视频时长差 **`< 0.15s`**、片尾最后 `0.3s` RMS `< -60 dB`；
+5. **仓库洁净**：运行 `git status` 确认 `.env.local`、`s1.1/audio/.cache/`、`.sf2`、`.mid`、`.wav`、`.mp3`、`.mp4` 均未被 Git 追踪。
+
+---
+
+## 八、 核心目录速查与常见避坑
+
+```text
+s1.1/
+├── s1.1-1 ~ s1.1-6/          # 6 大剧情板块独立渲染入口与 out/cues_s1.1-n.json
+├── shared/                   # 共享引擎（方案D人物、水彩解剖、H&E切片、增强CT、renderProfile、参考文献）
+├── scripts/
+│   ├── verify_science_invariants.mjs  # 医学学术、盲审与文献年份硬门禁
+│   ├── ensure_audio_assets.mjs        # 自动部署 FluidSynth + 校验开源 SoundFont + Python 母带环境
+│   ├── compose_story_midi.mjs         # 五轨表情化电影编曲 (tonal + @tonejs/midi)
+│   ├── master_audio.py                # 录音室分轨母带塑形与宣纸水彩拟音 (pedalboard + scipy)
+│   ├── render_story_audio.mjs         # 串联干声渲染与双母带输出 (bgm_master.wav / sfx_master.wav)
+│   ├── export_tts_sheet.mjs           # 导出 25 条配音表（含专业符号口播转写）
+│   ├── sync_tts_durations.mjs         # 回填真实配音时长并锁定 master_timeline.json
+│   ├── build_master_all.mjs           # 多档位流式渲染总控（支持断点续渲与 --force）
+│   └── assemble_final.mjs             # 拼接分段、三轨闪避混音与盲审封装
+├── audio/                    # 运行时生成，已 .gitignore（含 .cache/、stems/、*_master.wav）
+├── external_tts/             # 外部配音目录，已 .gitignore（存放 S01.wav ~ S25.wav）
+└── out/                      # 输出成片与时间轴目录，音视频已 .gitignore
+```
+
+- **常见坑 1（渲染出旧版画面）**：务必先用 `git rev-parse --short HEAD` 核对当前提交与 `origin/main` 最新哈希一致，并删除旧的 `s1.1/s1.1-*/out/*.mp4` 后带 `--force` 重渲。
+- **常见坑 2（只跑 `assemble_final.mjs`）**：该脚本只做音画混音拼合，不会重新渲染源码改动；更新任何视觉代码后必须跑 `build_master_all.mjs` 或 `npm run build:master`。
+- **常见坑 3（误传大文件或 Key）**：绝不要用 `git add -f` 强行追踪 `.sf2`、`.wav`、`.mp4` 或 `.env.local`。
