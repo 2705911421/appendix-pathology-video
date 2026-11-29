@@ -165,8 +165,9 @@ export async function auditStoryAudio({ source, video, preview, destination, tim
   need(rendered.size === events.length && events.every(event => authored.has(key(event)))
     && scheduled.filter(event => !isOverviewBrush(event)).every(event => rendered.has(key(event)))
     && events.filter(isOverviewBrush).length === expectedBrushes
-    && maxSfxSampleError < .01 && score.maxSimultaneousStems <= 3
-    && score.maxSimultaneousStrings <= 2 && score.maxAnchorErrorSec <= .01, '拟音定位、编曲密度或重拍同步不合规');
+    && maxSfxSampleError < .01 && score.maxSimultaneousStems <= 5
+    && score.maxSimultaneousStrings <= 3 && score.maxAnchorErrorSec <= .01, '拟音定位、弦乐群密度或重拍同步不合规');
+  need(metrics?.mixBalance?.bowedOverHarpPianoDb >= 8, '弓弦组相对竖琴/钢琴未高出 8 dB');
   console.log(`音画门禁 PASS · ${picture.nb_frames} 帧视频流一致 · ${mix.integrated.toFixed(1)} LUFS · ${mix.truePeak.toFixed(1)} dBTP`);
   console.log('开始核对六幕科学不变量。');
   const science = await runMedia(process.execPath, [fileURLToPath(new URL('./verify_science_invariants.mjs', import.meta.url))]);
@@ -192,6 +193,8 @@ export async function auditStoryAudio({ source, video, preview, destination, tim
     '| --- | ---: | ---: | ---: | ---: |',
     ...rows.map(([name, row]) => `| ${name} | ${fmt(row.peakDbfs)} | ${fmt(row.rmsDbfs)} | ${fmt(row.activeSeconds)} | ${row.samples} |`),
     '',
+    `弓弦组 RMS ${fmt(metrics.mixBalance.bowedRmsDbfs)} dBFS；竖琴/钢琴 RMS ${fmt(metrics.mixBalance.harpPianoRmsDbfs)} dBFS；弓弦组高出 ${metrics.mixBalance.bowedOverHarpPianoDb.toFixed(2)} dB。`,
+    `MIDI 同时活跃轨数峰值 ${score.maxSimultaneousStems}/5；弦乐群声部峰值 ${score.maxSimultaneousStrings}/3。`,
     `使用 −60 dBFS 活动门限。静默或无效分轨 0 条。拟音峰值低于 BGM ${below.toFixed(2)} dB。`,
     '',
     '## 六幕时间轴与动力',

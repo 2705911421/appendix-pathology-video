@@ -19,7 +19,6 @@ from pedalboard import (
     HighShelfFilter,
     Limiter,
     LowpassFilter,
-    LowShelfFilter,
     PeakFilter,
     Pedalboard,
     Reverb,
@@ -32,10 +31,12 @@ SEED = 20261128
 ACTS = (("S01", "S05"), ("B02", "S09"), ("B03", "S14"),
         ("B05", "S18"), ("B06", "S22"), ("B07", "S26"))
 COMPARISONS = (("S01", "S01"), ("S11", "S14"), ("S15", "S18"))
-STEM_GAIN_DB = {"piano": 0, "cello": -3.5, "strings": -6.5, "plucks": -4.5, "pulse": -9.5}
+STEM_GAIN_DB = {"lead_strings": 0, "cello": -1, "ensemble": -2.5,
+                "harp_piano": -10.5, "pizz_pulse": -11}
+BOWED_STEMS = ("lead_strings", "cello", "ensemble")
 METER_WINDOW = RATE // 100
 BLOCK = METER_WINDOW * 1024
-FOLEY_CALIBRATION_DB = -10.39845
+FOLEY_CALIBRATION_DB = -14.39845
 MASK32 = 0xFFFFFFFF
 
 
@@ -68,7 +69,7 @@ def read_timeline(timeline_file):
         cues[cue_id] = (start, end)
         cursor = end
     duration = data.get("totalDurationSec", data.get("duration", cursor))
-    if not math.isfinite(duration) or duration < 3 or abs(duration - cursor) > 0.0001:
+    if not math.isfinite(duration) or duration < 3.5 or abs(duration - cursor) > 0.0001:
         raise ValueError(f"Timeline duration {duration!r} disagrees with final cue end {cursor}")
     return cues, sample_at(duration)
 
@@ -118,31 +119,30 @@ def paper_room():
     return room(0.44, 0.72, 0.22, 0.88, 0.85)
 
 
-def cello_board(*, revised=False):
-    filters = [HighpassFilter(45), PeakFilter(160, 1.8, 1), PeakFilter(2800, -3.5, 1.4)]
-    if revised:
-        center = math.sqrt(800 * 1400)
-        filters.append(PeakFilter(center, -2.5, center / (1400 - 800)))
-    return Pedalboard([
-        *filters, LowpassFilter(2800 if revised else 5500), Compressor(-20, 2.5, 25, 220),
-        room(0.52, 0.65, 0.28, 0.82, 0.85),
-    ])
-
-
 def stem_boards():
     return {
-        "piano": Pedalboard([
-            HighpassFilter(65), LowShelfFilter(220, 1.5),
-            PeakFilter(2600, -2.0, 1.2), HighShelfFilter(3200, -6.5),
-            LowpassFilter(6800), Compressor(-18, 2.2, 18, 180), paper_room(),
+        "lead_strings": Pedalboard([
+            HighpassFilter(110), PeakFilter(260, 1.5, 0.9),
+            PeakFilter(1050, -2.5, 1.3), PeakFilter(2900, -3.2, 1.2),
+            LowpassFilter(5400), Compressor(-18, 2.0, 25, 220),
+            room(0.58, 0.62, 0.30, 0.80, 0.90),
         ]),
-        "cello": cello_board(),
-        "strings": Pedalboard([
-            HighpassFilter(95), PeakFilter(2500, -4.0, 1), LowpassFilter(4800),
-            Compressor(-22, 2, 35, 260), room(0.62, 0.70, 0.34, 0.76, 0.95),
+        "cello": Pedalboard([
+            HighpassFilter(45), PeakFilter(175, 1.8, 1.0),
+            PeakFilter(950, -3.0, 1.4), LowpassFilter(3600),
+            Compressor(-19, 2.2, 28, 240), room(0.58, 0.64, 0.30, 0.80, 0.85),
         ]),
-        "plucks": Pedalboard([
-            HighpassFilter(130), PeakFilter(1600, 1.0, 1.2), LowpassFilter(8500),
+        "ensemble": Pedalboard([
+            HighpassFilter(85), PeakFilter(2500, -4.0, 1.0), LowpassFilter(4400),
+            room(0.68, 0.66, 0.38, 0.72, 1.0),
+        ]),
+        "harp_piano": Pedalboard([
+            HighpassFilter(120), HighShelfFilter(2600, -7.5), LowpassFilter(4600),
+            room(0.64, 0.72, 0.42, 0.65, 0.90),
+        ]),
+        "pizz_pulse": Pedalboard([
+            HighpassFilter(33), LowpassFilter(5000),
+            room(0.36, 0.68, 0.11, 0.92, 0.85),
         ]),
     }
 
@@ -152,7 +152,7 @@ def sine_ramp(frames):
 
 
 def end_fade(audio, first_frame, total_samples):
-    fade_samples = sample_at(3)
+    fade_samples = sample_at(3.5)
     start = max(0, total_samples - fade_samples - first_frame)
     if start < len(audio):
         position = first_frame + np.arange(start, len(audio), dtype=np.float64)
@@ -205,27 +205,15 @@ class Meter:
         }
 
 
-def master_bgm(stems, output, cues, samples):
+def master_bgm(stems, output, samples):
     boards = stem_boards()
-    revised_cello = cello_board(revised=True)
-    plucks_room = room(0.34, 0.60, 0.16, 0.92, 0.90)
-    right_history = np.zeros(sample_at(0.008), dtype=np.float32)
-    pulse_filter = np.vstack((
-        signal.butter(4, 32, "highpass", fs=RATE, output="sos"),
-        signal.butter(4, 115, "lowpass", fs=RATE, output="sos"),
-    ))
-    pulse_state = np.zeros((len(pulse_filter), 2, 2))
     master = Pedalboard([
-        HighpassFilter(28), Compressor(-14, 1.8, 30, 200),
+        HighpassFilter(28), Compressor(-14, 1.7, 35, 240),
         Limiter(threshold_db=-1.5, release_ms=100),
     ])
-    crisis_start = sample_at(cues["S15"][0])
-    crisis_end = sample_at(cues["S18"][1])
-    cello_ramp = sample_at(0.42)
-    revised_start = sample_at(cues["S01"][1])
-    revised_end = sample_at(cues["S23"][0])
-    revised_ramp = sample_at(0.35)
-    meters = {f"stem_{stem}_dry.wav": Meter() for stem in STEM_GAIN_DB}
+    dry_meters = {f"stem_{stem}_dry.wav": Meter() for stem in STEM_GAIN_DB}
+    stem_meters = {stem: Meter() for stem in STEM_GAIN_DB}
+    bowed_meter = Meter()
     bgm_meter = Meter()
     with ExitStack() as files:
         sources = {}
@@ -242,49 +230,40 @@ def master_bgm(stems, output, cues, samples):
                                                        channels=2, format="WAV", subtype="PCM_24"))
         for start, end in blocks(samples):
             mixed = np.zeros((end - start, 2), dtype=np.float32)
-            positions = np.arange(start, end, dtype=np.float64)
-            revised_window = np.minimum(positions - revised_start, revised_end - positions) / revised_ramp
-            blend = ((1 - np.cos(math.pi * np.clip(revised_window, 0, 1))) * 0.5)[:, None]
+            bowed = np.zeros_like(mixed)
             for stem, source in sources.items():
                 raw = source.read(end - start, dtype="float32", always_2d=True)
-                meters[f"stem_{stem}_dry.wav"].update(raw)
-                if stem == "pulse":
-                    filtered, pulse_state = signal.sosfilt(pulse_filter, raw, axis=0, zi=pulse_state)
-                    processed = filtered * 0.96 + np.tanh(filtered * 1.15) * 0.04
-                else:
-                    processed = process(boards[stem], raw)
-                if stem == "cello":
-                    # Keep both filter histories continuous across the transition into the protected cues.
-                    darker = process(revised_cello, raw) * gain(-3.5)
-                    processed += blend * (darker - processed)
-                if stem == "strings":
-                    processed *= 1 + blend * (gain(2.0) - 1)
-                if stem == "plucks":
-                    # Retain precisely eight milliseconds of the right channel across blocks.
-                    combined_right = np.concatenate((right_history, processed[:, 1]))
-                    processed[:, 1] = combined_right[:len(processed)]
-                    right_history = combined_right[len(processed):]
-                    processed = process(plucks_room, processed)
-
-                level = gain(STEM_GAIN_DB[stem])
-                if stem == "cello" and end > crisis_start - cello_ramp and start < crisis_end + cello_ramp:
-                    rise = np.clip((positions - crisis_start + cello_ramp) / cello_ramp, 0, 1)
-                    fall = np.clip((crisis_end + cello_ramp - positions) / cello_ramp, 0, 1)
-                    boost = 1 - np.cos(math.pi * np.minimum(rise, fall))
-                    level *= np.power(10.0, boost / 20.0)[:, None]
-                mixed += processed * level
+                dry_meters[f"stem_{stem}_dry.wav"].update(raw)
+                processed = process(boards[stem], raw) * gain(STEM_GAIN_DB[stem])
+                stem_meters[stem].update(processed)
+                mixed += processed
+                if stem in BOWED_STEMS:
+                    bowed += processed
+            bowed_meter.update(bowed)
             mixed = process(master, mixed)
             end_fade(mixed, start, samples)
             bgm_meter.update(mixed)
             destination.write(mixed)
 
-    for name, meter in meters.items():
-        if meter.loud_samples == 0:
-            raise ValueError(f"{name} is silent at the -60 dBFS RMS activity gate")
+    if any(meter.loud_samples == 0 for meter in dry_meters.values()):
+        silent = [name for name, meter in dry_meters.items() if meter.loud_samples == 0]
+        raise ValueError("Silent dry stems at the -60 dBFS RMS activity gate: " + ", ".join(silent))
     if bgm_meter.loud_samples == 0 or bgm_meter.peak >= 1:
         raise ValueError("BGM master is silent or clipped")
-    meters["bgm_master.wav"] = bgm_meter
-    return meters
+    far_energy = stem_meters["harp_piano"].energy
+    if far_energy <= 0:
+        raise ValueError("The harp and piano stem has no measurable energy")
+    difference = 10 * math.log10(bowed_meter.energy / far_energy)
+    if difference < 8:
+        raise ValueError(f"Bowed strings exceed harp/piano by only {difference:.2f} dB; expected at least 8 dB")
+    dry_meters["bgm_master.wav"] = bgm_meter
+    balance = {
+        "stems": {stem: meter.as_json() for stem, meter in stem_meters.items()},
+        "bowedRmsDbfs": bowed_meter.as_json()["rmsDbfs"],
+        "harpPianoRmsDbfs": stem_meters["harp_piano"].as_json()["rmsDbfs"],
+        "bowedOverHarpPianoDb": difference,
+    }
+    return dry_meters, balance
 
 
 def foley_schedule(cues):
@@ -563,7 +542,7 @@ def master(args):
         staged = Path(tmp)
         bgm_file = staged / "bgm_master.wav"
         sfx_file = staged / "sfx_master.wav"
-        meters = master_bgm(stems, bgm_file, cues, samples)
+        meters, balance = master_bgm(stems, bgm_file, samples)
         bgm_peak = meters[bgm_file.name].peak
         meters[sfx_file.name], rendered_events = master_foley(events, sfx_file, samples)
         if args.metrics is not None:
@@ -575,6 +554,7 @@ def master(args):
                 "totalSamples": samples,
                 "seed": SEED,
                 "tracks": {name: meter.as_json() for name, meter in meters.items()},
+                "mixBalance": balance,
                 "acts": measure_ranges(bgm_file, cello, cues, ACTS),
                 "comparisons": measure_ranges(bgm_file, cello, cues, COMPARISONS),
                 "sfxEvents": rendered_events,
@@ -591,6 +571,13 @@ def master(args):
                 Path(pending.name).unlink(missing_ok=True)
         for file in (bgm_file, sfx_file):
             os.replace(file, audio_dir / file.name)
+    print("Stem                      Dry RMS dBFS    Post-fader RMS dBFS")
+    for stem in STEM_GAIN_DB:
+        dry = meters[f"stem_{stem}_dry.wav"].as_json()["rmsDbfs"]
+        wet = balance["stems"][stem]["rmsDbfs"]
+        print(f"{stem:24s} {dry:12.2f} {wet:20.2f}")
+    print(f"Bowed group {balance['bowedRmsDbfs']:.2f} dBFS | harp/piano "
+          f"{balance['harpPianoRmsDbfs']:.2f} dBFS | +{balance['bowedOverHarpPianoDb']:.2f} dB")
     print(f"Pedalboard {versions['pedalboard']} mastered 5 stems and {len(rendered_events)} foley events"
           f" to {samples} stereo frames at {RATE} Hz each.")
 

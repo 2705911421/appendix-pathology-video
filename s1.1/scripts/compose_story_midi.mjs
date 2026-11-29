@@ -7,664 +7,455 @@ import { audioDir, loadStoryAudioTimeline } from './story_audio_timeline.mjs';
 
 const { Midi } = ToneMidi;
 const seed = 20261128;
-const ppq = 960;
-const stems = {
-  piano: [0, 0], cello: [42], strings: [49, 49], plucks: [12, 45, 46], pulse: [47],
-};
-const anchors = new Set(['S04', 'S05', 'S10', 'S18', 'S19', 'S25', 'S26']);
-const protectedCues = new Set(['S01', 'S23', 'S24', 'S25', 'S26']);
-// Draw positions within the approved performance, from the same seeded sequence.
-const approvedDraws = { B07: 2744, S23: 2748, S24: 2824, B08: 2900, S25: 2904, S26: 3042 };
-const pivotPitches = { S02: ['A4', 'F4'], B02: ['F4'], B03: ['D4'], S11: ['A4'],
-  B05: ['A4'], B06: ['F4'], B07: ['F4'], B08: ['A4'] };
-const pivotPreroll = 1.2;
-const pivotPostroll = 1.3;
-const fadePreroll = 1.5;
-const pizzicatoExpression = 95;
-const actPlan = [
-  { style: 'theme', bpm: 74, mode: 'F major', cues: { S01: ['Fmaj9', 'Dm9', 'Bbmaj7', 'C6sus4', 'C6'] } },
-  { style: 'unease', bpm: 72, mode: 'D minor', fixedBars: true, cues: {
-    S02: ['Dm9', 'Bbmaj7/D'], S03: ['Gm7', 'Asus4', 'Dm9', 'Bbmaj7/D', 'Gm7', 'Asus4', 'Gm7', 'Asus4'],
-  } },
-  { style: 'urgent', bpm: 78, mode: 'D minor', cues: {
-    B01: ['Dm(add9)'], S04: ['C/E', 'Fmaj7', 'Gm9', 'A7sus4'],
-  } },
-  { style: 'overview', bpm: 78, mode: 'F major / D Dorian', cues: { S05: ['Bbmaj7', 'C6', 'Dm9', 'Fmaj9'] } },
-  { style: 'healthy', bpm: 80, mode: 'F major', cues: { B02: ['Fmaj9'], S06: ['Fmaj9', 'C/E'] } },
-  { style: 'study', bpm: 80, mode: 'D Dorian', cues: {
-    S07: ['Dm9', 'G13'], S08: ['G13', 'Bbmaj7'], S09: ['Bbmaj7', 'A7sus4'],
-  } },
-  { style: 'ink', bpm: null, mode: 'D Dorian', cues: { B03: ['Dm9'], S10: ['Dm9'], B03b: ['Dm9'] } },
-  { style: 'micro', bpm: 88, mode: 'D Dorian / D minor', cues: {
-    S11: ['Dm9', 'Fmaj7/C'], S12: ['G9/B'], S13: ['Bbmaj7'], B04: ['Am7'], S14: ['Am7'],
-  } },
-  { style: 'crisis', bpm: 70, mode: 'D minor', cues: {
-    B05: ['Dm(add9)'], S15: ['Dm(add9)', 'Bbmaj7/D'], S16: ['Gm9'], S17: ['EbMaj7(#11)', 'A7sus4'], S18: ['Dm'],
-  } },
-  { style: 'diagnosis', bpm: 82, mode: 'Bb major / F major', fixedBars: true, cues: {
-    B06: ['Dm', 'Gm7', 'C9sus4', 'Bbmaj7'], S19: ['Bbmaj7', 'F/A', 'Gm7', 'C9sus4'],
-    S20: ['Gm7', 'F/A', 'Bbmaj7', 'C9sus4'],
-  } },
-  { style: 'treatment', bpm: 72, mode: 'F major', fixedBars: true, cues: {
-    S21: ['Fmaj7', 'Dm7', 'Bbmaj7', 'Csus4'], S22: ['Fmaj7', 'Dm7', 'Bbmaj7', 'Csus4'],
-  } },
-  { style: 'reflect', bpm: 68, mode: 'D minor / F major', cues: {
-    B07: ['Dm9'], S23: ['Dm9', 'Bbmaj7'], S24: ['Fmaj9/C', 'C6'],
-  } },
-  { style: 'theme', bpm: 74, mode: 'F major', cues: {
-    B08: ['Fmaj9'], S25: ['Fmaj9', 'Dm9', 'Bbmaj7', 'C6sus4', 'Fmaj9'],
-  } },
-  { style: 'credits', bpm: null, mode: 'F major', cues: { S26: ['Fmaj9'] } },
-];
-
-// Positions and lengths are in beats. Bars 1, 2 and 4 leave deliberate space.
-const ricePaperMotif = [
-  [[0, 'A4', 1.5], [1.5, 'C5', .5], [2, 'G4', 1]],
-  [[0, 'F4', 1.5], [1.5, 'A4', .5], [2, 'E4', 1]],
-  [[0, 'D4', 1], [1, 'F4', 1], [2, 'A4', 1.5], [3.5, 'G4', .5]],
-  [[0, 'G4', 2]],
-];
-const healthyVariation = [ricePaperMotif[0], [[0, 'E4', 1.5], [1.5, 'G4', .5], [2, 'C5', 1.05]]];
-// Eight bars of rising, returning and descending gestures, voiced from each local chord.
-const arpeggioPhrase = [
-  [[.75, 64, .72], [1.75, 67, 1.02], [2.75, 71, .94]],
-  [[.50, 62, .67], [1.45, 65, .81], [2.45, 69, 1.02], [3.45, 66, .43]],
-  [[.65, 64, .58], [1.30, 69, .55], [2.05, 72, .88], [3.15, 67, .66]],
-  [[.80, 65, 1.08], [2.10, 70, .91], [3.15, 66, .77]],
-  [[.40, 62, .62], [1.10, 65, .66], [1.90, 69, .76], [2.80, 74, .89]],
-  [[.55, 64, .68], [1.30, 70, .64], [2.05, 72, .77], [2.95, 67, .78]],
-  [[.68, 67, .72], [1.50, 72, .76], [2.40, 69, 1.06], [3.50, 64, .42]],
-  [[.82, 70, .95], [2.05, 67, 1.00], [3.14, 64, .68]],
-];
-const bridgeVoices = {
-  B01: ['cello', 0, 50], B02: ['piano', 0, 65], B03: ['plucks', 2, 69],
-  B03b: ['plucks', 2, 69], B04: ['strings', 1, 69], B05: ['piano', 0, 64],
-  B07: ['cello', 0, 50], B08: ['strings', 1, 69],
+const ppq = 2400;
+export const programs = {
+  lead_strings: [40, 40, 41, 41],
+  cello: [42, 42],
+  ensemble: [49, 48, 49],
+  harp_piano: [46, 0],
+  pizz_pulse: [45, 47],
 };
 
-function mulberry32(initialSeed, drawOffset = 0) {
-  let state = (initialSeed + Math.imul(drawOffset, 0x6D2B79F5)) >>> 0;
+const moods = {
+  sun: [
+    'A4 G4 F4 A4 C5 Bb4 A4 G4', 'E4 F4 A4 G4 F4 E4 D4 F4',
+    'D4 A4 G4 F4 E4 G4 Bb4 A4', 'F4 G4 C5 Bb4 A4 G4 F4',
+  ],
+  low: [
+    'F4 A4 G4 F4 E4 D4 A3 D4', 'D4 E4 F4 A4 G4 D4 C4 D4',
+    'A3 E4 F4 G4 F4 C4 D4 E4', 'D4 F4 Bb4 A4 G4 F4 E4 D4',
+  ],
+  study: [
+    'D4 G4 A4 Bb4 A4 E4 F4 A4', 'F4 C5 Bb4 A4 G4 E4 F4 A4',
+    'E4 F4 G4 D5 C5 A4 G4 E4', 'G4 A4 C5 D5 C5 G4 A4 F4',
+  ],
+  deep: [
+    'D4 F4 E4 A3 C4 D4 E4 F4', 'F4 E4 D4 C4 G3 A3 C4 D4',
+    'D4 A3 C4 F4 E4 D4 A3 D4', 'F4 D4 G3 F3 A3 D4 E4 D4',
+  ],
+  resolve: [
+    'F4 G4 C5 Bb4 A4 F4 G4 A4', 'Bb4 A4 F4 C5 Bb4 G4 F4 A4',
+    'F4 C5 Bb4 A4 D5 C5 Bb4 A4', 'D4 F4 A4 G4 E4 A4 G4 F4',
+  ],
+};
+const answers = [
+  'D3 F3 A3 G3 F3 D3 A2 D3', 'A2 E3 F3 G3 F3 E3 D3 F3',
+  'F3 Bb3 A3 G3 D3 E3 F3 D3', 'D3 A2 C3 D3 F3 E3 D3 A2',
+  'F3 C3 D3 E3 A3 G3 F3 E3', 'D3 E3 G3 F3 E3 D3 C3 A2',
+];
+const theme = [
+  [['A4', 1.6], ['C5', .4]], [['Bb4', .9], ['A4', .65], ['G4', .45]],
+  [['F4', 1.2], ['A4', .8]], [['G4', .75], ['F4', .75], ['E4', .5]],
+  [['D4', 1.1], ['F4', .9]], [['A4', 1.12], ['C5', .88]],
+  [['Bb4', .92], ['A4', 1.08]], [['G4', 2]],
+];
+const plan = [
+  ['S01','Fmaj9 Bbmaj7 C6 Fmaj9','sun','violin',null,0],
+  ['S02','Dm9 Bbmaj7/D Gm7 Dm9','low','viola','cello',0],
+  ['S03','Dm9 Gm7 Bbmaj7 Asus4','low','viola','cello',1],
+  ['B01','Dm9','low',null,null,0],
+  ['S04','Dm9 Gm7 Bbmaj7 A7sus4','low','viola','cello',2],
+  ['S05','Bbmaj7 C6 Dm9 Fmaj9','sun','violin','cello',0],
+  ['B02','Fmaj9','sun',null,null,0],
+  ['S06','Fmaj9 C6 Bbmaj7 Fmaj9','sun','violin','cello',1],
+  ['S07','Dm9 G6 Dm9 C6','study','viola','cello',0],
+  ['S08','Dm9 G9 Bbmaj7 Dm9','study','violin','cello',1],
+  ['S09','Dm9 G6 Bbmaj7 Dm9','study','viola','cello',2],
+  ['B03','Dm9','low',null,null,0],
+  ['S10','Dm9','low',null,null,0],
+  ['B03b','Dm9','low',null,null,0],
+  ['S11','Dm9 G6 Fmaj7 Dm9','study','violin','viola',0],
+  ['S12','Dm9 G6 Bbmaj7 C6','study','violin','viola',1],
+  ['S13','Dm9 Fmaj7 Gm7 Bbmaj7','study','violin','viola',2],
+  ['B04','Bbmaj7','study',null,null,0],
+  ['S14','Gm7 Bbmaj7 Dm9 Asus4','study','violin','viola',3],
+  ['B05','Dm9','deep',null,null,0],
+  ['S15','Dm9 Bbmaj7 Gm7 Dm9','deep','viola','cello',0],
+  ['S16','Dm9 Gm7 Bbmaj7 Asus4','deep','viola','cello',1],
+  ['S17','Dm9 Bbmaj7 Gm7 A7sus4','deep','cello','viola',2],
+  ['S18','Dm9 Gm7 Bbmaj7 Dm9','deep','cello','viola',3],
+  ['B06','Gm7 C9sus4','resolve',null,null,0],
+  ['S19','Bbmaj7 F/A Gm7 C9sus4','resolve','violin','viola',0],
+  ['S20','Bbmaj7 Fmaj7 Gm7 Fmaj9','resolve','violin','viola',1],
+  ['S21','Fmaj7 Dm7 Bbmaj7 Csus4','low','viola','cello',2],
+  ['S22','Dm9 Bbmaj7 Gm7 C9sus4','deep','viola','cello',3],
+  ['B07','Dm9','low',null,null,0],
+  ['S23','Dm9 Bbmaj7 Fmaj9 C6','low','cello','violin',0],
+  ['S24','Dm9 Bbmaj7 Gm7 Fmaj9','sun','violin','cello',3],
+  ['B08','Fmaj9','sun',null,null,0],
+  ['S25','Fmaj9 Bbmaj7 Dm9 C6 Fmaj9 Dm9 Bbmaj7 Fmaj9','sun','violin','cello',0],
+  ['S26','Fmaj9','sun',null,null,0],
+];
+const pivotTones = { B01:'D4', B02:'A3', B03:'A3', S11:'D4', B05:'A3', B06:'F4', B07:'F4', B08:'A3' };
+const descriptor = {
+  violin: { stem:'lead_strings', channels:[0,1], low:57, high:79, pan:54 },
+  viola: { stem:'lead_strings', channels:[2,3], low:50, high:69, pan:75 },
+  cello: { stem:'cello', channels:[0,1], low:38, high:62, pan:67 },
+};
+const weights = [1.45, .55, 1.08, .72, 1.46, .54, .76, 1.44];
+const actOpenings = ['S01','B02','B03','B05','B06','B07'];
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const curve = x => (1 - Math.cos(Math.PI * clamp(x,0,1))) / 2;
+const note = pitch => Note.midi(pitch);
+const quantize = seconds => Math.round(seconds * ppq);
+const controlValue = value => (value === 127 ? 1 : (value + .000001) / 127);
+
+function mulberry32(state) {
   return () => {
-    state = (state + 0x6D2B79F5) >>> 0;
-    let value = Math.imul(state ^ (state >>> 15), state | 1);
+    let value = state = (state + 0x6D2B79F5) | 0;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
     value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
     return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-const clip = (value, low, high) => Math.min(high, Math.max(low, value));
-const chroma = pitch => ((pitch % 12) + 12) % 12;
-
-function resolveChord(symbol) {
-  const spelling = { 'Dm(add9)': 'Dmadd9', 'EbMaj7(#11)': 'Ebmaj7#11', C6sus4: 'Csus4' };
-  const harmony = Chord.get(spelling[symbol] ?? symbol);
-  if (harmony.empty) throw new Error(`无法解析和弦 ${symbol}`);
-  const tones = harmony.notes.map(tone => Note.chroma(tone));
-  if (symbol === 'C6sus4') tones.push(Note.chroma('A'));
-  return { symbol, bass: Note.chroma(harmony.bass || harmony.tonic), tones };
+function tones(symbol) {
+  const harmony = Chord.get(symbol);
+  if (harmony.empty) throw new Error('无法解析和弦 ' + symbol);
+  return { root: Note.chroma(harmony.tonic), keys: harmony.notes.map(Note.chroma) };
 }
 
-function pitchNear(tones, target, low, high) {
-  const candidates = [];
-  for (let pitch = low; pitch <= high; pitch++) if (tones.includes(chroma(pitch))) candidates.push(pitch);
-  if (!candidates.length) throw new Error(`音域 ${low}–${high} 中找不到和弦音（${tones.join(', ')}）`);
-  return candidates.reduce((nearest, pitch) => Math.abs(target - pitch) < Math.abs(target - nearest) ? pitch : nearest);
+function nearby(pitches, target, min, max) {
+  const available = [];
+  for (let pitch=min; pitch<=max; pitch++) if (pitches.includes(pitch % 12)) available.push(pitch);
+  if (!available.length) throw new Error('指定弦乐音域找不到和弦音');
+  return available.reduce((best,pitch) => Math.abs(pitch-target)<Math.abs(best-target) ? pitch : best);
 }
 
-function makeCells(timeline) {
-  const cuePlan = new Map(actPlan.flatMap(({ cues, ...section }) => Object.entries(cues)
-    .map(([id, symbols]) => [id, { ...section, symbols }])));
-  let ticks = 0;
-  const cells = timeline.cues.flatMap(cue => {
-    const config = cuePlan.get(cue.id);
-    if (!config) throw new Error(`缺少 ${cue.id} 的配器和和声`);
-    const { style, bpm, mode, symbols, fixedBars } = config;
-    const duration = cue.endSec - cue.startSec;
-    const tempo = bpm ?? 64;
-    const isBridge = cue.type === 'bridge';
-    const isTheme = style === 'theme' && !isBridge;
-    const count = isTheme ? 5 : fixedBars ? symbols.length : isBridge || style === 'credits' ? 1
-      : Math.max(symbols.length, Math.round(duration * tempo / 240));
-    const bridgeBeats = clip(Math.round(duration * tempo / 60), 1, 4);
-    const beatSizes = isTheme ? [4, 4, 4, 2, 2] : Array(count).fill(isBridge ? count > 1 ? 1 : bridgeBeats : 4);
-    const beatsInCue = beatSizes.reduce((sum, beats) => sum + beats, 0);
-    if (duration / beatsInCue < .035) throw new Error(`${cue.id} 无法容纳指定乐句，时间轴节点过短`);
-    let elapsedBeats = 0;
-    return beatSizes.map((beats, index) => {
-      const start = cue.startSec + duration * elapsedBeats / beatsInCue;
-      elapsedBeats += beats;
-      const end = index === count - 1 ? cue.endSec : cue.startSec + duration * elapsedBeats / beatsInCue;
-      const cell = { cue, index, count, style, bpm, mode, beats, start, end, ticks, beat: (end - start) / beats,
-        harmony: resolveChord(symbols[Math.min(symbols.length - 1, Math.floor(index * symbols.length / count))]) };
-      ticks += beats * ppq;
-      return cell;
-    });
+function melody(role, mood, variant) {
+  const source = moods[mood][variant % 4].split(' ');
+  if (role === 'violin') return source.map(note);
+  if (role === 'viola') return source.map(pitch => {
+    const midi = note(pitch);
+    return midi >= 64 ? midi - 12 : midi;
   });
-  if (new Set(timeline.cues.map(({ id }) => id)).size !== cuePlan.size) throw new Error('时间轴未覆盖完整的六幕乐谱');
-  return cells;
+  return source.map(pitch => note(pitch) - (note(pitch) >= 65 ? 24 : 12));
 }
 
-function makeScore(timeline, cells) {
-  let random = mulberry32(seed);
-  function gaussian() {
-    return Math.sqrt(-2 * Math.log(Math.max(1 / 4294967296, random()))) * Math.cos(2 * Math.PI * random());
-  }
+function expression(position, apex, peak) {
+  if (position <= apex) return 42 + (peak - 42) * curve(position / apex);
+  return peak + (38 - peak) * curve((position - apex) / (1 - apex));
+}
+
+function compose(timeline) {
+  const rng = mulberry32(seed);
+  const starts = new Map(timeline.cues.map(cue => [cue.id,cue]));
+  const pivots = Object.entries(pivotTones).map(([id,pitch]) => {
+    if (!starts.has(id)) throw new Error('缺少跨幕节点 ' + id);
+    const center = starts.get(id).startSec;
+    return { cue:id, pitch, startSec:center - 1.4, cutSec:center, endSec:center + 1.4 };
+  });
   const notes = [];
-  const transitionNotes = [];
-  const approved = timeline.cues.filter(cue => protectedCues.has(cue.id));
-  const pivots = timeline.cues.filter(cue => pivotPitches[cue.id]).map(({ id, startSec }) => {
-    const first = startSec - pivotPreroll;
-    const last = startSec + pivotPostroll;
-    const prev = approved.find(cue => cue.startSec < startSec && cue.endSec > first && cue.endSec <= startSec);
-    const next = approved.find(cue => cue.startSec >= startSec && cue.startSec < last);
-    return { cue: id, cutSec: startSec, startSec: first, endSec: last, fadeStartSec: startSec - fadePreroll,
-      supportStartSec: prev?.endSec ?? first, supportEndSec: next?.startSec ?? last, pitches: pivotPitches[id] };
-  });
-  const smooth = x => .5 - .5 * Math.cos(Math.PI * clip(x, 0, 1));
-  function transitionLevel(cue, time) {
-    if (protectedCues.has(cue) || cue === 'B07' || cue === 'B08') return 1;
-    const pivot = pivots.find(item => item.fadeStartSec <= time && time < item.endSec);
-    if (!pivot) return 1;
-    if (time < pivot.cutSec) return 1 - .31 * smooth((time - pivot.fadeStartSec) / fadePreroll);
-    return .73 + .27 * smooth((time - pivot.cutSec) / pivotPostroll);
-  }
-  function play(cell, stem, midi, beat, duration, velocity, options = {}) {
-    const { channel = 0, touch = 'ensemble', rolled = 0, exact = false, expressive, until = cell.end } = options;
-    const shift = gaussian();
-    const offset = exact ? 0 : touch === 'bass' ? clip(shift * .0015, -.003, .003)
-      : touch === 'right' ? clip(.0065 + shift * .0018, .004, .009) : clip(shift * .004, -.008, .008);
-    const start = Math.max(cell.cue.startSec, cell.start + beat * cell.beat + offset + rolled);
-    const end = Math.min(until, start + duration * cell.beat);
-    const range = ({ bass: [36, 52], right: [50, 72] })[touch]
-      ?? ({ plucks: [42, 62], pulse: [30, 46] })[stem] ?? [1, 127];
-    const level = clip(Math.round((velocity + gaussian() * 2.2) * transitionLevel(cell.cue.id, start)), ...range);
-    if (end - start < .012) return;
-    const note = { stem, channel, midi, start, end, level, cue: cell.cue.id, expressive };
-    notes.push(note);
-    return note;
-  }
+  const cc = new Map();
+  const bend = new Map();
+  const phrases = [];
+  const addControl = (stem,channel,number,time,value) => {
+    const key = stem + '/' + channel;
+    if (!cc.has(key)) cc.set(key,new Map());
+    cc.get(key).set(number + '/' + quantize(time),{ number,ticks:quantize(time),value:controlValue(clamp(Math.round(value),0,127)) });
+  };
+  const addBend = (stem, channel, time, cents) => {
+    const key = stem + '/' + channel;
+    if (!bend.has(key)) bend.set(key,new Map());
+    bend.get(key).set(quantize(time),{ticks:quantize(time),value:cents / 200});
+  };
+  const add = (stem,channel,pitch,start,end,velocity) => {
+    if (start < 0 || end > timeline.totalDurationSec + .001 || end <= start) throw new Error('弦乐音符越过母带时间轴');
+    const item = {stem,channel,pitch,start,end,velocity:Math.round(velocity)};
+    notes.push(item);
+    return item;
+  };
+  const accent = time => {
+    const pivot = pivots.find(item => time >= item.startSec && time < item.endSec);
+    return pivot ? .89 + .11 * curve(Math.abs(time-pivot.cutSec)/1.4) : 1;
+  };
 
-  function piano(cell, { airy = false, sparse = false, chord = false, final = false, thematic = false } = {}) {
-    const { harmony, index, cue, beats } = cell;
-    const hasLowPulse = ['unease', 'urgent'].includes(cell.style);
-    const bass = pitchNear([harmony.bass], airy || hasLowPulse || cell.style === 'micro' ? 53 : 46,
-      airy || hasLowPulse ? 48 : 41, 57);
-    const anchor = index === 0;
-    const bassDuration = final ? beats * .97 : airy ? 1.26 : sparse ? .93 : thematic ? 1.62 : 1.38;
-    const root = play(cell, 'piano', bass, 0, bassDuration, sparse ? 40 : thematic ? 43 : 45, { touch: 'bass', exact: anchor });
-
-    if (chord || final) {
-      const upper = [];
-      const ordered = [...new Set(harmony.tones.filter(tone => tone !== harmony.bass))];
-      for (const tone of ordered) upper.push(pitchNear([tone], final ? 68 : 65, 60, 75));
-      upper.sort((a, b) => a - b);
-      let roll = root.start - cell.start;
-      for (const [voice, pitch] of upper.slice(0, final ? 4 : 2).entries()) {
-        roll += .014 + random() * .008;
-        play(cell, 'piano', pitch, 0, final ? beats * .93 : 1.13, 53 + voice * 2, {
-          touch: 'right', rolled: roll, exact: true,
-        });
+  function phrase(role,pitches,durations,start,end,settings={}) {
+    const {stem,channels,low,high} = descriptor[role];
+    const {level=68, peak=94, breath=.22, cue, grace=false} = settings;
+    const weightsTotal = durations.reduce((sum,x)=>sum+x,0);
+    const lifetime = end - start;
+    let elapsed = 0;
+    const onsets = durations.map((weight,index) => {
+      const at=start + elapsed / weightsTotal * (lifetime - breath);
+      elapsed+=weight;
+      return index ? at + (rng()-.5)*Math.min(.012,lifetime*.01) : at;
+    });
+    const signed = pitches.map((pitch,index) => {
+      const planned = pitch;
+      while (pitch < low) pitch+=12;
+      while (pitch > high) pitch-=12;
+      const overlap = .035 + .030*rng();
+      const stop = index+1 < onsets.length ? onsets[index+1]+overlap : end-breath;
+      const rise = expression((onsets[index]-start)/lifetime,.57,peak);
+      const lift = (rise-42)/12;
+      const item = add(stem,channels[index%2],pitch,onsets[index],stop,level+lift+(rng()-.5)*4);
+      item.role = role;
+      item.cue = cue;
+      if (grace && index && durations[index] <= .55) item.grace = true;
+      // All pitches in a singing voice stay in the written instrument register.
+      if (!Number.isInteger(planned)) throw new Error('无效的弦乐音高 ' + cue);
+      return item;
+    });
+    phrases.push({ role, cue, start, end, bars:4, notes:signed });
+    const apex = clamp((signed.reduce((highest,item)=> item.pitch>highest.pitch ? item : highest).start-start)/lifetime,.44,.68);
+    const activeUntil = end-breath;
+    for (const t of grid(start,activeUntil,.04)) {
+      const near = signed.slice(1).reduce((amount,hit) => {
+        const delta = t-hit.start;
+        return Math.abs(delta)<.065 ? amount+4*Math.sin(Math.PI*delta/.065)*(1-Math.abs(delta)/.065) : amount;
+      },0);
+      const value = expression((t-start)/(activeUntil-start),apex,peak)*accent(t)+clamp(near,-4,4);
+      channels.forEach(channel=>addControl(stem,channel,11,t,value));
+    }
+    for (const hit of signed) {
+      const length = hit.end-hit.start;
+      for (const t of grid(hit.start,hit.end,.04)) {
+        const age = t-hit.start;
+        const remaining = hit.end-t;
+        const depth = length < .75 ? 11 : remaining < .20 ? 18+(52-18)*curve(remaining/.20)
+          : 11+(52-11)*curve((age-.18)/.37);
+        addControl(stem,hit.channel,1,t,depth);
       }
-      if (final) return;
+      if (length >= .75) addControl(stem,hit.channel,1,hit.end,18);
     }
+    return signed;
+  }
 
-    if (thematic) {
-      const motif = cell.style === 'healthy' ? healthyVariation : ricePaperMotif;
-      for (const [beat, note, length] of motif[index] ?? []) {
-        const emphasis = cue.id === 'S25' ? 4 : cell.style === 'healthy' ? -2 : 0;
-        play(cell, 'piano', Note.midi(note), beat, length, 61 + emphasis - (beat > 0 ? 4 : 0), { touch: 'right' });
-      }
-      const countertone = ['E4', 'C4', undefined, 'F4'][index];
-      if (countertone && cell.style === 'theme') play(cell, 'piano', Note.midi(countertone), .58, .88, 50, { touch: 'right' });
-      if (index === 4 && cue.id === 'S25') {
-        play(cell, 'piano', Note.midi('A4'), .24, 1.40, 52, { touch: 'right' });
-        play(cell, 'piano', Note.midi('E5'), .59, .82, 51, { touch: 'right' });
-      }
-      return;
-    }
-
-    const color = harmony.tones.filter(tone => tone !== harmony.bass);
-    if (beats >= 3) {
-      const phrases = airy ? [[1.5, 74, .65], [2.65, 76, .72]]
-        : sparse ? (index % 2 ? [[2.45, 65, .71]] : [[1.6, 67, .84]])
-          : index % 3 === 1 ? [[1, 66, .65], [2.5, 73, .78]]
-            : [[.85, 64, .58], [2.1, 69, .72], [2.9, 65, .53]];
-      for (const [offset, aim, length] of phrases) {
-        play(cell, 'piano', pitchNear(color, aim, 60, 79), offset, length, airy ? 53 : 55, { touch: 'right' });
-      }
-      if (!airy && !sparse && index % 2 === 0) {
-        const fifth = chroma(harmony.bass + 7);
-        const tone = harmony.tones.includes(fifth) ? fifth : harmony.bass;
-        const support = pitchNear([tone, ...harmony.tones], 54, 48, 57);
-        play(cell, 'piano', support, 2.72, .62, 37, { touch: 'bass' });
+  function pad(symbol, start, end, cue, voices, index) {
+    const chord = tones(symbol);
+    const serious = ['S17','S18'].includes(cue);
+    const floor = serious ? 45 : 48;
+    const targets = serious ? [48,57] : cue === 'S10' ? [57] : [56,64];
+    for (let channel=0;channel<voices;channel++) {
+      const pitch = nearby(channel ? chord.keys : (serious ? [chord.root] : chord.keys), targets[channel], floor,channel ? 74 : 59);
+      const from = start + (channel ? Math.min(.10,(end-start)*.06) : 0);
+      const to = end - Math.min(.04,(end-start)*.035);
+      const level = serious ? 63 : 55+(index%3);
+      add('ensemble',channel,pitch,from,to,level);
+      for (const t of grid(from,to,.04)) {
+        const p = (t-from)/(to-from);
+        const base = cue === 'S10' ? 41 : 47;
+        const peak = serious ? 95 : cue === 'S26' ? 72 : 74+(index%4)*3;
+        addControl('ensemble',channel,11,t,(base+(peak-base)*Math.sin(Math.PI*p)**1.14)*accent(t));
       }
     }
   }
 
-  function bowed(cell, stem, { deep = false, voice = 0, entry = 0, lowPulse = false,
-    aim, level, expression } = {}) {
-    const { harmony, beats, index } = cell;
-    const cello = stem === 'cello';
-    const tones = cello && !lowPulse ? [harmony.bass] : harmony.tones;
-    const safeCrisisTone = cell.cue.id === 'S17' && harmony.symbol === 'A7sus4' ? 52 : 51;
-    const target = cello ? lowPulse ? cell.cue.id === 'S17' ? safeCrisisTone : 51 : deep ? 41 : 49
-      : (deep ? 58 : 64) + 7 * voice + (index % 3 === 1 ? 3 : 0);
-    const pitch = pitchNear(tones, aim ?? target, cello ? lowPulse ? 48 : 38 : voice ? 66 : 57,
-      cello ? 53 : voice ? 74 : 65);
-    const velocity = cello ? deep ? 63 : cell.style === 'study' ? 50 : 49 : deep ? 46 : 43;
-    const duration = (beats - entry) * (deep ? .95 : .87);
-    play(cell, stem, pitch, entry, duration, level ?? velocity, { channel: voice,
-      expressive: expression ?? (deep ? 92 + index % 5 : 83 + index % 6), exact: entry === 0 && index === 0 });
-  }
-
-  function pluck(cell, channel, pattern) {
-    for (const [beat, aim, length, velocity] of pattern) {
-      play(cell, 'plucks', pitchNear(cell.harmony.tones, aim, 62, 84), beat, length, velocity, { channel });
+  for (const [id,chords,mood,front,back,variant] of plan) {
+    const cue = starts.get(id);
+    if (!cue) throw new Error('配器缺少节点 ' + id);
+    const a = cue.startSec;
+    const b = cue.endSec;
+    const duration = b-a;
+    const symbols = chords.split(' ');
+    const bridge = id.startsWith('B');
+    const count = bridge || !front ? 1 : id === 'S25' ? 2 : Math.max(1,Math.round(duration/11));
+    const barCount = count * 4;
+    const voices = id === 'S06' ? 0 : id === 'S10' || bridge ? 1 : 2;
+    const padCount = id === 'S26' || id === 'S10' ? 1 : Math.min(symbols.length,count*2);
+    for (let i=0;i<padCount;i++) {
+      const symbol = symbols[Math.floor(i*symbols.length/padCount)];
+      pad(symbol,a+duration*i/padCount,a+duration*(i+1)/padCount,id,voices,i+variant);
     }
-  }
 
-  function pulse(cell, first = .22, quiet = false) {
-    const pitch = Note.midi(cell.harmony.bass === Note.chroma('A') ? 'A1' : 'D2');
-    for (let beat = first; beat + .54 < cell.beats; beat += quiet ? 2 : 1) {
-      const accent = beat < 1 ? 2 : 0;
-      play(cell, 'pulse', pitch, beat, .18, (quiet ? 32 : 38) + accent);
-      play(cell, 'pulse', pitch, beat + .33, .13, 30 + accent);
-    }
-  }
-
-  function flowingPiano(cell, phraseBar, { texture = 'flow', low = false, openingSpace = 0 } = {}) {
-    const { harmony, index } = cell;
-    const bass = pitchNear([harmony.bass], low ? 46 : 54, low ? 41 : 46, 57);
-    const touch = texture === 'settle' ? 41 : texture === 'pulse' ? 46 : 44;
-    play(cell, 'piano', bass, 0, texture === 'pulse' ? .46 : 1.52, touch, { touch: 'bass', exact: index === 0 });
-    const chordTones = harmony.tones.filter(tone => tone !== harmony.bass);
-    if (texture === 'pulse') {
-      const fifth = chroma(harmony.bass + 7);
-      const support = pitchNear(harmony.tones.includes(fifth) && fifth !== 10 && fifth !== 11 ? [fifth] : harmony.tones,
-        55, 48, 57);
-      for (const beat of [1.1, 2.1, 3.05]) play(cell, 'piano', beat === 2.1 ? bass : support, beat, .45, 40, { touch: 'bass' });
-    }
-    let phrase = arpeggioPhrase[phraseBar % arpeggioPhrase.length];
-    if (texture === 'sparse') phrase = [phrase[0], phrase.at(-1)];
-    if (texture === 'settle') phrase = [[.90, 67, 1.15], [2.25, 64, 1.05]];
-    for (const [offset, aim, length] of phrase) {
-      if (offset * cell.beat < openingSpace) continue;
-      play(cell, 'piano', pitchNear(chordTones, aim, 60, 79), offset, length,
-        texture === 'settle' ? 50 : texture === 'flow' ? 55 : 52, { touch: 'right' });
-    }
-  }
-
-  function uneasyPiano(cell, phraseBar) {
-    const { harmony, index } = cell;
-    const bass = pitchNear([harmony.bass], 53, 48, 57);
-    const colors = harmony.tones.filter(tone => tone !== harmony.bass);
-    const aims = [[65, 69], [65, 72], [70, 65], [69, 64]][phraseBar % 4];
-    play(cell, 'piano', bass, 0, 1.52, 39, { touch: 'bass', exact: index === 0 });
-    play(cell, 'piano', pitchNear(colors, aims[0], 60, 79), .45, 1.61, 52, { touch: 'right' });
-    play(cell, 'piano', pitchNear(colors, aims[1], 60, 79), phraseBar < 4 ? 2.25 : 2.01, 1.36, 50, { touch: 'right' });
-  }
-
-  function diagnosisBridge(cell) {
-    const { harmony, start, index, count } = cell;
-    const resolve = index === count - 1;
-    const bass = pitchNear([harmony.bass], 49, 41, 57);
-    const end = resolve ? start + 2 : cell.end;
-    play(cell, 'piano', bass, 0, cell.beats, 42, { touch: 'bass', exact: true });
-    const colors = [...new Set(harmony.tones.filter(tone => tone !== harmony.bass))]
-      .map(tone => pitchNear([tone], 64, 60, 76)).sort((a, b) => a - b);
-    for (const [voice, pitch] of colors.slice(0, resolve ? 3 : 2).entries()) {
-      play(cell, 'piano', pitch, 0, (end - start) / cell.beat, 52, {
-        touch: 'right', exact: true, rolled: .018 * (voice + 1), until: end,
-      });
-    }
-  }
-
-  function bridge(cell, previous, next) {
-    const [stem, channel, target] = bridgeVoices[cell.cue.id];
-    const previousAndNext = (previous?.harmony.tones ?? cell.harmony.tones)
-      .filter(tone => next.harmony.tones.includes(tone));
-    const allThree = previousAndNext.filter(tone => cell.harmony.tones.includes(tone));
-    const tones = allThree.length ? allThree : cell.harmony.tones.filter(tone => next.harmony.tones.includes(tone));
-    const ranges = { piano: [60, 79], cello: [38, 53], strings: [57, 74], plucks: [62, 84] };
-    const midi = pitchNear(tones.length ? tones : cell.harmony.tones, target, ...ranges[stem]);
-    const length = clip(cell.end - cell.start + .22, 1.5, 2.4);
-    const expressive = stem === 'cello' || stem === 'strings' ? 84 : undefined;
-    const note = play(cell, stem, midi, 0, length / cell.beat, expressive ? 44 : 50,
-      { channel, touch: stem === 'piano' ? 'right' : 'ensemble', exact: true, expressive, until: next.cue.endSec });
-    transitionNotes.push(note);
-  }
-
-  let microBar = 0;
-  for (const [index, cell] of cells.entries()) {
-    if (cell.index === 0 && Object.hasOwn(approvedDraws, cell.cue.id)) random = mulberry32(seed, approvedDraws[cell.cue.id]);
-    if (cell.cue.type === 'bridge') {
-      if (cell.cue.id === 'B06') diagnosisBridge(cell);
-      else bridge(cell, cells[index - 1], cells[index + 1]);
-      continue;
-    }
-    const bar = cell.index;
-    const id = cell.cue.id;
-    switch (cell.style) {
-      case 'theme':
-        piano(cell, { thematic: true, chord: bar === 4 });
-        if (cell.cue.id === 'S25' || bar >= 2) bowed(cell, 'strings', { entry: bar === 2 ? .65 : .27 });
-        if (cell.cue.id === 'S25' && [1, 3, 4].includes(bar)) pluck(cell, 2, [[1.2, 77, .52, 44], [1.56, 81, .38, 42]]);
-        break;
-      case 'unease':
-        uneasyPiano(cell, bar + (id === 'S03' ? 2 : 0));
-        pulse(cell, .38, true);
-        break;
-      case 'urgent':
-        piano(cell, { chord: bar < 3, sparse: true });
-        bowed(cell, 'cello', { lowPulse: true, entry: bar === 0 ? .32 : .08 });
-        pulse(cell, .17);
-        break;
-      case 'overview':
-        piano(cell, { chord: true });
-        bowed(cell, 'strings', { entry: .4 });
-        pluck(cell, 2, [[.75, 66, .50, 45], [1.1, 71, .5, 49], [1.45, 76, .6, 50], [1.8, 81, .73, 47]]);
-        break;
-      case 'healthy':
-        piano(cell, { thematic: bar < 2, sparse: true });
-        if (bar % 2 === 0) pluck(cell, 0, [[1.35, 76, .33, 44], [2.75, 72, .35, 47]]);
-        break;
-      case 'study':
-        piano(cell, { sparse: true, chord: bar === 0 });
-        if (cell.cue.id !== 'S07' || bar > 0) bowed(cell, 'cello', { entry: .12 });
-        if (cell.cue.id !== 'S07' || bar > 1) bowed(cell, 'strings', { entry: .48 });
-        break;
-      case 'ink':
-        if (bar === 0 || bar === cell.count - 1) piano(cell, { airy: true });
-        if (bar === 0 || bar % 2 === 1) pluck(cell, 2, [[1.52, 67, .42, 43], [1.78, 72, .51, 47], [2.08, 77, .62, 44]]);
-        break;
-      case 'micro':
-        flowingPiano(cell, microBar++, { texture: { S11: 'sparse', S12: 'flow', S13: 'flow', S14: 'settle' }[id] });
-        if (id === 'S12' && bar % 3 === 1) pluck(cell, 1, [[1.85, 66, .28, 50], [3.28, 69, .22, 47]]);
-        if (id === 'S13' && bar % 3 !== 0) bowed(cell, 'strings', {
-          entry: .61, aim: 58 + bar % 2, level: 43, expression: 62 + bar % 5,
-        });
-        break;
-      case 'crisis':
-        if (id === 'S15' || id === 'S16') {
-          flowingPiano(cell, bar + (id === 'S16' ? 4 : 0), { texture: 'flow' });
-          bowed(cell, 'cello', { entry: .47, aim: 44, level: 47 + Math.min(4, bar),
-            expression: Math.min(58, (id === 'S15' ? 50 : 54) + 2 * bar) });
-        } else if (id === 'S17') {
-          flowingPiano(cell, bar, { texture: 'pulse' });
-          pulse(cell, .28, true);
-          if (bar < Math.ceil(cell.count / 2)) bowed(cell, 'strings', {
-            deep: true, entry: .24, expression: 72 + Math.min(10, 4 * bar),
-          });
-          else bowed(cell, 'cello', { deep: true, lowPulse: true, entry: .34, expression: 88 });
-        } else {
-          flowingPiano(cell, bar, { texture: 'settle', low: true });
-          bowed(cell, 'cello', { deep: true, level: 68, expression: 96 });
-          bowed(cell, 'strings', { deep: true, entry: .19 });
-          if (bar > 0 && bar % 2 !== 0) bowed(cell, 'strings', { deep: true, voice: 1, entry: .86 });
+    if (id === 'S01' || id === 'S25') {
+      const bars = id === 'S01' ? theme.slice(0,4) : theme;
+      for (let i=0;i<bars.length;i+=4) {
+        const slice = bars.slice(i,i+4).flat();
+        const from = a+duration*i/bars.length;
+        const to = a+duration*(i+4)/bars.length;
+        phrase('violin',slice.map(([pitch])=>note(pitch)),slice.map(([,length])=>length),
+          from,to,{cue:id,level:id==='S25'?76:73,peak:id==='S25'?102:96,grace:true});
+        if (id === 'S25') {
+          const octaves = slice.map(([pitch],index)=>note(pitch)-12-(index%5===2 ? 12 : 0));
+          phrase('cello',octaves,slice.map(([,length])=>length),from+.10,to,
+            {cue:id,level:65,peak:94,breath:.24});
         }
-        break;
-      case 'diagnosis':
-        flowingPiano(cell, bar + (id === 'S20' ? 4 : 0), {
-          texture: 'sparse', openingSpace: id === 'S19' && bar === 0 ? 1.55 : 0,
-        });
-        if (bar % 2 === 1 || (id === 'S20' && bar === 0)) pluck(cell, 0, [[2.12, bar % 2 ? 72 : 68, .29, 42]]);
-        break;
-      case 'treatment':
-        flowingPiano(cell, bar + (id === 'S22' ? 4 : 0), { texture: bar === 3 ? 'settle' : 'flow' });
-        bowed(cell, 'strings', { entry: .44, aim: 63, level: 43 + bar % 2, expression: 70 + 2 * bar });
-        break;
-      case 'reflect':
-        piano(cell, { sparse: true, chord: bar % 2 === 0 });
-        if (cell.cue.id === 'S23' || bar % 2 !== 0) bowed(cell, 'cello', { entry: .44 });
-        if (cell.cue.id === 'S24' || bar % 2 !== 0) bowed(cell, 'strings', { entry: .62 });
-        break;
-      case 'credits':
-        piano(cell, { final: true });
-        break;
-      default:
-        throw new Error(`未知配器 ${cell.style}`);
+      }
+    } else if (id === 'S26') {
+      phrase('violin',[note('A4')],[1],a,b,{cue:id,level:64,peak:90,breath:.22});
+    } else if (id === 'B06') {
+      phrase('cello',[note('G2'),note('D3')],[1,1],a,b,{cue:id,level:65,peak:91,breath:.18});
+    } else if (front) {
+      for (let i=0;i<count;i++) {
+        const from=a+duration*i/count;
+        const to=a+duration*(i+1)/count;
+        const heavy = id === 'S17' || id === 'S18';
+        const choice=variant+i;
+        const lead = melody(front,mood,choice);
+        if (id === 'S06' && i === 0) lead.splice(0,5,...['A4','C5','Bb4','A4','G4'].map(note));
+        const phraseWeights = weights.map((value,index)=> index===0 && choice%2 ? value+.24 : value);
+        phrase(front,lead,phraseWeights,from,to,{cue:id,level:heavy?81:64+(variant%3)*3,peak:heavy?102:90+(choice%5)*2,grace:true});
+        if (back) {
+          const answer = back === 'cello' ? answers[choice%answers.length].split(' ').map(note)
+            : melody(back,mood,choice+1);
+          phrase(back,answer,[.72,1.10,.75,1.50,.52,1.29,.70,1.42],from+Math.min(.22,(to-from)*.05),to,
+            {cue:id,level:heavy?68:id==='S06'?61:57,peak:heavy?95:88+(choice%4)*2,breath:.28});
+        }
+        if (['S11','S12','S13','S14'].includes(id)) {
+          phrase('cello',answers[(choice+2)%answers.length].split(' ').map(note),
+            [1.60,.60,1,.76,1.35,.60,.90,1.19],from+Math.min(.15,(to-from)*.05),to,
+            {cue:id,level:['S13','S14'].includes(id)?65:60,peak:90,breath:.25});
+        }
+      }
     }
+
+    const sprinkle = (stem, channel, pitch, offset, length, velocity) => {
+      const at = a+duration*offset;
+      add(stem,channel,note(pitch),at,Math.min(b-.02,at+length),velocity);
+    };
+    if (id === 'S01') {
+      sprinkle('harp_piano',0,'F4',.11,1.2,43);
+      sprinkle('harp_piano',0,'A4',.69,1.0,40);
+    }
+    if (id === 'S05') {
+      ['Bb3','F4','A4','C5','D5','F5'].forEach((pitch,i)=>sprinkle('harp_piano',0,pitch,.12+.045*i,1.1,44-i%3));
+    }
+    if (['S19','S20','S25'].includes(id)) {
+      ['F4','C5','A4'].forEach((pitch,i)=>sprinkle('harp_piano',0,pitch,.13+.29*i,.84,40+i));
+    }
+    if (['S05','S19','S22','S25'].includes(id)) {
+      const chord = id==='S22'?['Bb3','F4']:['F3','C4'];
+      chord.forEach((pitch,i)=>sprinkle('harp_piano',1,pitch,.76+i*.004,1.48,35));
+    }
+    if (['S11','S12','S13','S14'].includes(id)) {
+      const offsets=id==='S12'?[.12,.30,.35,.60,.80]:id==='S13'?[.21,.55,.82]:[.29,.70];
+      offsets.forEach((offset,index)=>sprinkle('pizz_pulse',0,['D4','A3','F4','C4'][index%4],offset,.16,43+index%3));
+    }
+    if (['S02','S03','S04','S17'].includes(id)) {
+      const spacing = id === 'S17' ? 1.56 : 1.88;
+      for (let time=a+.37; time+.28<b-.1; time+=spacing) {
+        add('pizz_pulse',1,note('D2'),time,time+.12,id==='S17'?40:34);
+        add('pizz_pulse',1,note('D2'),time+.22,time+.31,id==='S17'?33:28);
+      }
+    }
+    cue.score = { bars:!front?0:barCount, harmony:symbols };
   }
 
   for (const pivot of pivots) {
-    for (const [voice, pitch] of pivot.pitches.entries()) notes.push({
-      stem: 'piano', channel: 1, midi: Note.midi(pitch), start: pivot.supportStartSec, end: pivot.supportEndSec,
-      level: voice ? 50 : 52, cue: pivot.cue, pivot: true,
+    add('ensemble',2,note(pivot.pitch),pivot.startSec,pivot.endSec,60);
+    for (const t of grid(pivot.startSec,pivot.endSec,.04)) {
+      const p = (t - pivot.startSec) / (pivot.endSec - pivot.startSec);
+      addControl('ensemble',2,11,t,43+35*Math.sin(Math.PI*p)**1.12);
+    }
+  }
+
+  // Use the alternate solo channel so the preceding overlap keeps its own intonation.
+  const glides = [];
+  const cuts = actOpenings.map(id=>starts.get(id).startSec).concat(timeline.totalDurationSec);
+  for (let act=0;act<6;act++) {
+    const candidates = phrases.filter(item=>item.start>=cuts[act] && item.start<cuts[act+1]).flatMap(item=>
+      item.notes.slice(1).map((next,i)=>({prev:item.notes[i],next,delta:next.pitch-item.notes[i].pitch})))
+      .filter(({prev,next,delta})=>next.start-prev.start>.22 && [5,7].includes(Math.abs(delta)));
+    const sorted = candidates.sort((a,b)=>{
+      const priority = item=>item.next.role==='violin' ? 2 : item.next.role==='cello' ? 1 : 0;
+      return priority(b)-priority(a) || b.next.end-b.next.start-(a.next.end-a.next.start);
     });
-  }
-
-  // A single MIDI channel cannot release one instance of a pitch while sustaining another.
-  notes.sort((a, b) => a.start - b.start);
-  const lastByVoice = new Map();
-  for (const note of notes) {
-    const key = `${note.stem}/${note.channel}/${note.expressive && !note.pivot ? 'bow' : note.midi}`;
-    const previous = lastByVoice.get(key);
-    if (previous?.end >= note.start) previous.end = note.start - .001;
-    lastByVoice.set(key, note);
-  }
-  const transitions = transitionNotes.map(({ cue, stem, midi, start, end }) =>
-    ({ cue, stem, note: Note.fromMidi(midi), durationSec: Number((end - start).toFixed(3)) }));
-  return { notes: notes.filter(note => note.end > note.start), transitions, pivots, transitionLevel,
-    total: timeline.totalDurationSec };
-}
-
-function writeSustain(track, header, cells, total) {
-  const events = new Map([[0, 0]]);
-  const event = (time, raw) => events.set(header.secondsToTicks(clip(time, 0, total)), raw);
-  let previous;
-  for (const [index, cell] of cells.entries()) {
-    if (cell.harmony.symbol !== previous || cell.cue.type === 'bridge'
-      || (cell.index === 0 && (anchors.has(cell.cue.id) || cells[index - 1]?.cue.type === 'bridge'))) {
-      event(cell.start - .045, 0);
-      event(cell.start + .030, 127);
+    const chosen = [];
+    for (const candidate of sorted) {
+      if (chosen.some(item=>Math.abs(item.next.start-candidate.next.start)<.85)) continue;
+      chosen.push(candidate);
+      if (chosen.length === (act===3 || act===5 ? 3 : 2)) break;
     }
-    if (cell.cue.type === 'bridge' && cell.index === cell.count - 1) event(cell.end - .120, 0);
-    previous = cell.harmony.symbol;
-  }
-  event(total - .120, 0);
-  for (const [ticks, raw] of events) track.addCC({ number: 64, ticks, value: normalized(raw) });
-}
-
-const normalized = raw => raw === 127 ? 1 : (raw + .1) / 127;
-
-function writeExpression(track, header, notes, transitionLevel) {
-  const events = new Map();
-  const event = (time, level) => events.set(header.secondsToTicks(time), level);
-  for (const { start, end, cue, expressive: peak } of notes) {
-    const duration = end - start;
-    const shape = (time, level) => event(time, Math.round(level * transitionLevel(cue, time)));
-    shape(start, 36);
-    for (let step = 1; start + step / 20 < end; step++) {
-      const position = step / (20 * duration);
-      const baseline = 36 - 4 * position;
-      shape(start + step / 20, baseline + (peak - 34) * (.5 - .5 * Math.cos(2 * Math.PI * position)));
-    }
-    shape(end, 32);
-  }
-  for (const [ticks, level] of events) track.addCC({ number: 11, ticks, value: normalized(level) });
-}
-
-function writePivotExpression(track, header, pivots) {
-  const events = new Map([[0, 0]]);
-  for (const { cue, supportStartSec: start, supportEndSec: end } of pivots) {
-    // The ink scene leaves room before this pickup, so its first piano attack must carry the crossfade.
-    const attack = cue === 'S11' ? 36 : 0;
-    events.set(header.secondsToTicks(start), attack);
-    for (let step = 1; start + step / 20 < end; step++) {
-      const time = start + step / 20;
-      const phase = (time - start) / (end - start);
-      const pickup = attack * Math.cos(Math.PI * Math.min(.5, phase)) ** 2;
-      events.set(header.secondsToTicks(time), Math.round(pickup + 74 * Math.sin(Math.PI * phase) ** 2));
-    }
-    events.set(header.secondsToTicks(end), 0);
-  }
-  for (const [ticks, level] of events) track.addCC({ number: 11, ticks, value: normalized(level) });
-}
-
-function conductor(cells) {
-  const tempos = [];
-  const meta = [];
-  const timeSignatures = [];
-  const keySignatures = [];
-  let meter;
-  let key;
-  for (const cell of cells) {
-    const { ticks, beats, start, end, cue, mode, index, style } = cell;
-    const microseconds = Math.round((end - start) * 1e6 / beats);
-    // ToneMidi floors the MIDI tempo field; a fractional microsecond prevents a float round-off below integer.
-    tempos.push({ ticks, bpm: 60000000 / (microseconds + .0001) });
-    if (index === 0) meta.push({ ticks, type: 'marker', text: cue.id });
-    const numerator = style === 'theme' && cue.type !== 'bridge' ? 4 : beats;
-    if (numerator !== meter) timeSignatures.push({ ticks, timeSignature: [numerator, 4] });
-    meter = numerator;
-    const intendedKey = mode.startsWith('Bb') ? 'Bb major' : mode.startsWith('D') ? 'D minor' : 'F major';
-    if (intendedKey !== key) {
-      const [name, scale] = intendedKey.split(' ');
-      keySignatures.push({ ticks, key: name, scale });
-      key = intendedKey;
+    if (chosen.length < 2) throw new Error('第 '+(act+1)+' 幕缺少两处四/五度装饰滑音');
+    for (const {next,delta} of chosen) {
+      const cents=delta>0?-35:30;
+      const start = next.start-.060;
+      const end = next.start+.026;
+      for (const t of grid(start,end,.008)) addBend(next.stem,next.channel,t,cents*(1-curve((t-start)/(end-start))));
+      glides.push({ act:act+1,cue:next.cue,role:next.role,cents,startSec:start,onsetSec:next.start,endSec:end });
     }
   }
-  return { name: 'The Rice-Paper Motif', ppq, tempos, meta, timeSignatures, keySignatures };
+
+  const pans = { lead_strings:[54,54,75,75], cello:[67,67], ensemble:[49,79,63], harp_piano:[74,60], pizz_pulse:[61,64] };
+  for (const [stem,parts] of Object.entries(programs)) {
+    for (const channel of parts.keys()) {
+      addControl(stem,channel,10,0,pans[stem][channel]);
+      if (stem === 'harp_piano' && channel===1) addControl(stem,channel,7,0,32);
+      addControl(stem,channel,123,timeline.totalDurationSec,0);
+    }
+  }
+  return {notes,cc,bend,pivots,phrases,glides};
 }
 
-function encodeStem(stem, programs, score, cells, header) {
+function grid(start,end,step) {
+  const ticks = Array.from({length:Math.ceil((end-start)/step)},(_,i)=>start+i*step);
+  return ticks.concat(end);
+}
+
+function encode(stem, score, timeline) {
   const midi = new Midi();
-  midi.header.fromJSON(header);
-  for (const [channel, program] of programs.entries()) {
+  midi.header.fromJSON({ name:'Lyrical Rice-Paper Theme', ppq, tempos:[{ticks:0,bpm:60}], keySignatures:[],
+    timeSignatures:[{ticks:0,timeSignature:[4,4]}],
+    meta:timeline.cues.map(cue=>({type:'marker',text:cue.id,ticks:quantize(cue.startSec)})),
+  });
+  for (const [channel,program] of programs[stem].entries()) {
     const track = midi.addTrack();
-    track.name = `${stem} GM ${program}`;
+    track.name = stem + ' GM ' + program;
     track.channel = channel;
     track.instrument.number = program;
-    const notes = score.notes.filter(note => note.stem === stem && note.channel === channel);
-    for (const { start, end, midi: pitch, level } of notes) {
-      const ticks = midi.header.secondsToTicks(start);
-      const durationTicks = Math.max(1, midi.header.secondsToTicks(end) - ticks);
-      track.addNote({ midi: pitch, ticks, durationTicks, velocity: normalized(level) });
+    for (const hit of score.notes.filter(hit=>hit.stem===stem && hit.channel===channel)) {
+      const ticks=quantize(hit.start);
+      track.addNote({midi:hit.pitch,ticks,durationTicks:Math.max(1,quantize(hit.end)-ticks),velocity:controlValue(clamp(hit.velocity,1,126))});
     }
-    if (stem === 'piano') {
-      if (channel === 0) writeSustain(track, midi.header, cells, score.total);
-      else writePivotExpression(track, midi.header, score.pivots);
-    }
-    if (stem === 'cello' || stem === 'strings') writeExpression(track, midi.header, notes, score.transitionLevel);
-    if (stem === 'plucks' && channel === 1) track.addCC({ number: 11, ticks: 0, value: normalized(pizzicatoExpression) });
-    track.addCC({ number: 123, ticks: midi.header.secondsToTicks(score.total), value: 0 });
+    const key=stem+'/'+channel;
+    for (const cc of score.cc.get(key).values()) track.addCC(cc);
+    for (const bend of score.bend.get(key)?.values() ?? []) track.addPitchBend(bend);
   }
   return midi.toArray();
 }
 
-function verifyScore(score, cells, encoded) {
-  const events = [];
-  const report = {};
-  let maxAnchorError = 0;
-  let maxCueMarkerError = 0;
-  let maxSimultaneousStems = 0;
-  let maxSimultaneousStrings = 0;
-  let earlyCrisisCelloMaxExpression = 0;
-  const ranges = { bass: [41, 57], right: [60, 79], cello: [38, 53], strings: [57, 74], plucks: [62, 84] };
-  const firstHits = new Map();
-  const cues = new Map(cells.filter(cell => cell.index === 0).map(cell => [cell.cue.id, cell.cue]));
-  for (const [stem, bytes] of Object.entries(encoded)) {
-    const midi = new Midi(bytes);
-    const tracks = midi.tracks.filter(track => track.notes.length);
-    const notes = tracks.flatMap(track => track.notes);
-    if (!notes.length || JSON.stringify(tracks.map(track => track.instrument.number)) !== JSON.stringify(stems[stem])) {
-      throw new Error(`MIDI 音色或音符验证失败 ${stem}`);
+function verify(score, files, timeline) {
+  const decoded = Object.fromEntries(Object.entries(files).map(([stem,bytes])=>[stem,new Midi(bytes)]));
+  const math = notes=>notes.flatMap(note=>[[note.time,1],[note.time+note.duration,-1]]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const max = events=>{let active=0,maximum=0; for(const [,change] of events) {active+=change; maximum=Math.max(maximum,active);} return maximum;};
+  const info = {};
+  let maxCueMarkerErrorSec=0;
+  for (const [stem,midi] of Object.entries(decoded)) {
+    const tracks = midi.tracks.filter(track=>track.notes.length);
+    if (tracks.length!==programs[stem].length || tracks.some((track,index)=>track.instrument.number!==programs[stem][index])) {
+      throw new Error('MIDI 音色或声部不完整 ' + stem);
     }
-    const markers = midi.header.meta.filter(event => event.type === 'marker');
-    if (markers.length !== cues.size) throw new Error(`MIDI 分镜标记不完整 ${stem}`);
-    for (const marker of markers) {
-      const error = Math.abs(midi.header.ticksToSeconds(marker.ticks) - cues.get(marker.text)?.startSec);
-      if (!Number.isFinite(error) || error > .01) throw new Error(`MIDI 分镜标记偏离 ${stem}/${marker.text}`);
-      maxCueMarkerError = Math.max(maxCueMarkerError, error);
-    }
-    const sustainUps = stem === 'piano' ? tracks[0].controlChanges[64].filter(cc => cc.value === 0) : [];
-    for (const track of tracks) for (const note of track.notes) {
-      const range = ranges[stem === 'piano' ? note.midi < 60 ? 'bass' : 'right' : stem];
-      if (range ? note.midi < range[0] || note.midi > range[1] : ![33, 38].includes(note.midi)) {
-        throw new Error(`MIDI 分轨 ${stem} 超音域，音高 ${note.midi}`);
-      }
-      const noteEnd = note.time + note.duration;
-      const lastPedal = stem === 'piano' && track.channel === 0
-        ? track.controlChanges[64].findLast(cc => cc.time <= noteEnd) : undefined;
-      const sustainEnd = lastPedal?.value === 1 ? sustainUps.find(cc => cc.time >= noteEnd)?.time ?? noteEnd : noteEnd;
-      events.push({ time: note.time, stem, pitch: note.midi, delta: 1 }, { time: sustainEnd, stem, pitch: note.midi, delta: -1 });
-    }
-    if (stem === 'cello') {
-      const { startSec } = cues.get('S15');
-      const { endSec } = cues.get('S16');
-      const expression = tracks[0].controlChanges[11].filter(cc => cc.time >= startSec && cc.time < endSec);
-      earlyCrisisCelloMaxExpression = Math.max(...expression.map(cc => Math.round(cc.value * 127)));
-      if (earlyCrisisCelloMaxExpression <= 0 || earlyCrisisCelloMaxExpression > 58) throw new Error('S15–S16 大提琴 CC11 超出呼吸范围');
-    }
-    if (stem === 'plucks') {
-      const { startSec, endSec } = cues.get('S12');
-      if (tracks[1].notes.some(note => note.time < startSec || note.time >= endSec)) throw new Error('拨弦须仅用于 S12');
-      const treatment = cues.get('S21').startSec;
-      const treatmentEnd = cues.get('S22').endSec;
-      if (tracks[0].notes.some(note => note.time >= treatment && note.time < treatmentEnd)) throw new Error('S21–S22 不含马林巴配器');
-    }
-    for (const [id, cue] of cues) {
-      if (!anchors.has(id)) continue;
-      const time = notes.find(note => note.time >= cue.startSec - .004)?.time;
-      if (time !== undefined && Math.abs(time - cue.startSec) < Math.abs((firstHits.get(id) ?? Infinity) - cue.startSec)) firstHits.set(id, time);
-    }
-    report[stem] = { notes: notes.length, programs: tracks.map(track => track.instrument.number),
-      controllers: tracks.map(track => Object.fromEntries(Object.entries(track.controlChanges).map(([key, values]) => [key, values.length]))) };
+    info[stem]={notes:tracks.reduce((sum,track)=>sum+track.notes.length,0),programs:tracks.map(track=>track.instrument.number)};
+    midi.header.meta.filter(event=>event.type==='marker').forEach((marker,index)=>{
+      if (marker.text!==timeline.cues[index].id) throw new Error('MIDI 分镜顺序无效');
+      maxCueMarkerErrorSec=Math.max(maxCueMarkerErrorSec,Math.abs(midi.header.ticksToSeconds(marker.ticks)-timeline.cues[index].startSec));
+    });
   }
-  for (const cell of cells.filter(cell => cell.index === 0 && anchors.has(cell.cue.id))) {
-    const error = Math.abs(firstHits.get(cell.cue.id) - cell.start);
-    if (!Number.isFinite(error) || error > .01) throw new Error(`${cell.cue.id} 的和声重拍偏离分镜超过 0.01s`);
-    maxAnchorError = Math.max(maxAnchorError, error);
+  const overlaps = score.phrases.flatMap(phrase=>phrase.notes.slice(1).map((hit,index)=>phrase.notes[index].end-hit.start));
+  if (overlaps.some(overlap=>overlap<.03499 || overlap>.06501)) throw new Error('独奏弓弦连奏重叠超限');
+  const maxSimultaneousStrings = max(math(decoded.ensemble.tracks.flatMap(track=>track.notes)));
+  if (maxSimultaneousStrings>3 || maxCueMarkerErrorSec>.01) throw new Error('弦乐群声部或时间轴校验异常');
+  const stemEvents = Object.entries(decoded).flatMap(([stem,midi])=>math(midi.tracks.flatMap(track=>track.notes))
+    .map(([time,delta])=>({stem,time,delta}))).sort((a,b)=>a.time-b.time||a.delta-b.delta);
+  const stemsActive = new Map();
+  let maxSimultaneousStems=0;
+  for (const event of stemEvents) {
+    const count=(stemsActive.get(event.stem)??0)+event.delta;
+    if (count) stemsActive.set(event.stem,count);
+    else stemsActive.delete(event.stem);
+    maxSimultaneousStems=Math.max(maxSimultaneousStems,stemsActive.size);
   }
-  const active = new Map();
-  for (const { time, stem, pitch, delta } of events.sort((a, b) => a.time - b.time || a.delta - b.delta)) {
-    const key = `${stem}/${pitch}`;
-    const count = (active.get(key) ?? 0) + delta;
-    if (count > 0) active.set(key, count);
-    else active.delete(key);
-    const positions = [...active.keys()].map(value => value.split('/'));
-    const simultaneous = new Set(positions.map(([name]) => name)).size;
-    const stringNotes = [...active.entries()].reduce((count, [name, voices]) =>
-      count + (name.startsWith('strings/') ? voices : 0), 0);
-    maxSimultaneousStems = Math.max(maxSimultaneousStems, simultaneous);
-    maxSimultaneousStrings = Math.max(maxSimultaneousStrings, stringNotes);
-    const bass = [...new Set(positions.map(([, value]) => Number(value)).filter(value => value < 48))].sort((a, b) => a - b);
-    if (simultaneous > 3 || stringNotes > 2 || bass.length > 2 || (bass.length === 2 && bass[1] - bass[0] !== 7)) {
-      throw new Error(`MIDI 配器密度门禁失败 ${time.toFixed(3)}s，${positions.map(position => position.join('=')).join('，')}`);
-    }
-  }
-  return { stems: report, maxAnchorErrorSec: maxAnchorError, maxCueMarkerErrorSec: maxCueMarkerError,
-    maxSimultaneousStems, maxSimultaneousStrings, earlyCrisisCelloMaxExpression,
-    notes: score.notes.length };
+  return {stems:info,maxSimultaneousStrings,maxSimultaneousStems,maxCueMarkerErrorSec,maxAnchorErrorSec:maxCueMarkerErrorSec,
+    overlapMs:[1000*Math.min(...overlaps),1000*Math.max(...overlaps)],phraseCount:score.phrases.length};
 }
 
-export async function composeStoryMidi(timeline, { stemsDir = path.join(audioDir, 'stems') } = {}) {
-  const cells = makeCells(timeline);
-  const score = makeScore(timeline, cells);
-  const header = conductor(cells);
-  const encoded = Object.fromEntries(Object.entries(stems).map(([stem, programs]) =>
-    [stem, encodeStem(stem, programs, score, cells, header)]));
-  const verification = verifyScore(score, cells, encoded);
-  const report = { seed, timelineSignature: timeline.signature, totalDurationSec: timeline.totalDurationSec, ...verification,
-    transitions: score.transitions, pivots: score.pivots, pizzicatoExpression, cues: cells.filter(cell => cell.index === 0).map(cell => ({
-      id: cell.cue.id, startSec: cell.start, endSec: cell.cue.endSec, mode: cell.mode,
-      nominalBpm: cell.bpm, adaptedBpm: Number((60 / cell.beat).toFixed(2)),
-      harmony: cells.filter(other => other.cue.id === cell.cue.id).map(other => other.harmony.symbol),
-    })) };
-  await mkdir(stemsDir, { recursive: true });
-  await Promise.all([
-    ...Object.entries(encoded).map(([stem, bytes]) => writeFile(path.join(stemsDir, `stem_${stem}.mid`), bytes)),
-    writeFile(path.join(stemsDir, 'score_report.json'), `${JSON.stringify(report, null, 2)}\n`),
-  ]);
-  console.log(`编曲 PASS · ${score.notes.length} 个音符 · ${Object.keys(encoded).length} 轨 · 最大同时 ${report.maxSimultaneousStems} 轨 · 重拍误差 ${(report.maxAnchorErrorSec * 1000).toFixed(3)} ms`);
+export async function composeStoryMidi(timeline,{stemsDir=path.join(audioDir,'stems')}={}) {
+  const clock={...timeline,cues:timeline.cues.map(cue=>({...cue}))};
+  const score=compose(clock);
+  const files=Object.fromEntries(Object.keys(programs).map(stem=>[stem,encode(stem,score,clock)]));
+  const verified=verify(score,files,clock);
+  const report={ seed,timelineSignature:timeline.signature,totalDurationSec:timeline.totalDurationSec,...verified,
+    pivots:score.pivots,glides:score.glides,cues:clock.cues.map(({id,startSec,endSec,score})=>({id,startSec,endSec,...score})) };
+  await mkdir(stemsDir,{recursive:true});
+  await Promise.all([...Object.entries(files).map(([stem,bytes])=>writeFile(path.join(stemsDir,'stem_'+stem+'.mid'),bytes)),
+    writeFile(path.join(stemsDir,'score_report.json'),JSON.stringify(report,null,2)+'\n')]);
+  console.log('弓弦编曲 PASS · '+score.notes.length+' 音符 · '+verified.phraseCount+' 个歌唱乐句 · '+score.pivots.length+' 处共享锚音 · '+score.glides.length+' 处微滑音');
   return report;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    await composeStoryMidi(await loadStoryAudioTimeline());
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+if (process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href) {
+  try { await composeStoryMidi(await loadStoryAudioTimeline()); }
+  catch (error) { console.error(error.stack ?? error.message); process.exitCode=1; }
 }

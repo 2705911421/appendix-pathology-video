@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
@@ -9,7 +10,7 @@ import { inspectMedia, runMedia } from './media_probe.mjs';
 import { audioDir, loadStoryAudioTimeline, rate, storySfxEvents } from './story_audio_timeline.mjs';
 
 const exec = promisify(execFile);
-export const stemNames = ['piano', 'cello', 'strings', 'plucks', 'pulse'].map(name => `stem_${name}`);
+export const stemNames = ['lead_strings', 'cello', 'ensemble', 'harp_piano', 'pizz_pulse'].map(name => `stem_${name}`);
 export const bgmMaster = path.join(audioDir, 'bgm_master.wav');
 export const sfxMaster = path.join(audioDir, 'sfx_master.wav');
 export const audioBuildRecord = path.join(audioDir, '.cache', 'story-audio.json');
@@ -20,10 +21,49 @@ function exactFit(samples) {
 
 async function audioCodeSignature() {
   const names = ['ensure_audio_assets.mjs', 'compose_story_midi.mjs', 'master_audio.py', 'render_story_audio.mjs',
-    'story_audio_timeline.mjs', 'story_audio_ffmpeg.mjs', '../../package-lock.json'];
+    'story_audio_timeline.mjs', 'story_audio_ffmpeg.mjs', 'audit_story_audio.mjs', '../../package-lock.json'];
   const hash = createHash('sha256');
   for (const name of names) hash.update(await readFile(new URL(name, import.meta.url)));
   return hash.digest('hex');
+}
+
+async function selectStringSoundFont(assets) {
+  const filename = path.join(path.dirname(assets.soundFont.path), 'MuseScore_General_Full.sf2');
+  let handle;
+  try {
+    handle = await open(filename, 'r');
+    const info = await handle.stat();
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (!info.isFile() || info.size < 20 * 1024 * 1024 || bytesRead !== 12
+      || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'sfbk'
+      || header.readUInt32LE(4) + 8 !== info.size) {
+      throw new Error('MuseScore General HQ SF2 RIFF 头或完整性检查失败');
+    }
+    const hash = createHash('sha256');
+    for await (const block of createReadStream(filename)) hash.update(block);
+    const soundFont = {
+      ...assets.soundFont,
+      path: filename,
+      name: 'MuseScore General HQ lossless 0.2.1',
+      source: 'https://packages.debian.org/trixie/all/musescore-general-soundfont-lossless',
+      license: 'https://sources.debian.org/src/musescore-general-soundfont/0.2.1-1/COPYING',
+      bytes: info.size,
+      header: 'RIFF....sfbk',
+      sha256: hash.digest('hex'),
+      programs: 128,
+    };
+    console.log(`弦乐 SoundFont PASS · ${soundFont.name} · ${(info.size / 1e6).toFixed(1)} MB`);
+    return { ...assets, soundFont };
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      console.warn('MuseScore General HQ 未安装，沿用 ensure_audio_assets.mjs 校验通过的 GM SoundFont。');
+      return assets;
+    }
+    throw error;
+  } finally {
+    await handle?.close();
+  }
 }
 
 async function renderDry(stem, stage, assets, samples) {
@@ -31,7 +71,7 @@ async function renderDry(stem, stage, assets, samples) {
   const source = path.join(stage, 'stems', `${stem}.mid`);
   const raw = path.join(stage, `${stem}_raw.wav`);
   const dry = path.join(stage, 'stems', `${stem}_dry.wav`);
-  const soundFont = stem === 'stem_piano' && assets.soundFont.pianoPath ? assets.soundFont.pianoPath : assets.soundFont.path;
+  const soundFont = assets.soundFont.path;
   try {
     const { stderr } = await exec(assets.fluidSynth.executable, [
       '-ni', '-F', relative(raw), '-r', String(rate), '-g', '0.60', '-R', '0', '-C', '0',
@@ -83,7 +123,7 @@ async function reuseBuild(timeline, codeSignature) {
 
 async function buildAudio(timeline, codeSignature) {
   const { ensureAudioAssets } = await import('./ensure_audio_assets.mjs');
-  const assets = await ensureAudioAssets();
+  const assets = await selectStringSoundFont(await ensureAudioAssets());
   const { composeStoryMidi } = await import('./compose_story_midi.mjs');
   const cache = path.join(audioDir, '.cache');
   await mkdir(cache, { recursive: true });
@@ -113,8 +153,7 @@ async function buildAudio(timeline, codeSignature) {
       if (stdout.trim()) console.log(stdout.trim());
       if (stderr.trim()) console.warn(stderr.trim());
     } else if (assets.mastering.engine === 'ffmpeg') {
-      const { masterWithFfmpeg } = await import('./story_audio_ffmpeg.mjs');
-      await masterWithFfmpeg({ timeline, events, stage });
+      throw new Error('弓弦导向分轨使用五条新分轨，当前 pedalboard 不可用，不能用旧五轨 FFmpeg 兜底预设。');
     } else {
       throw new Error(`无法识别母带引擎 ${assets.mastering.engine}`);
     }
@@ -139,6 +178,12 @@ async function buildAudio(timeline, codeSignature) {
     }
     await rename(files[0], bgmMaster);
     await rename(files[1], sfxMaster);
+    for (const legacyStem of ['piano', 'strings', 'plucks', 'pulse']) {
+      for (const extension of ['mid', 'wav']) {
+        const suffix = extension === 'wav' ? '_dry.wav' : '.mid';
+        await rm(path.join(finalStems, `stem_${legacyStem}${suffix}`), { force: true });
+      }
+    }
     await rename(pendingRecord, audioBuildRecord);
     console.log(`双母带 PASS · ${timeline.totalDurationSec.toFixed(3)} s · ${assets.mastering.engine}`);
     return record;
